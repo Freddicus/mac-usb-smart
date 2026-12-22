@@ -193,7 +193,12 @@ extension DriveReport {
             switch Sense.health(from: regs) {
             case .passed: r.selfAssessment = "passed"
             case .failing: r.selfAssessment = "failing"
-            case .unknown: r.selfAssessment = "unknown"
+            case .unknown:
+                // A real ATA reply always has DRDY (status bit 6) set. All-zero registers mean the
+                // bridge claimed to return them but didn't (seen on a JMicron JMS578); smartctl calls
+                // this "ATA output registers missing". The verdict then rests on the attributes.
+                let empty = regs.status & 0x40 == 0 && regs.lbaMid == 0 && regs.lbaHigh == 0
+                r.selfAssessment = empty ? "not reported" : "unknown"
             }
         }
         if let b = pages.smartData, var smart = SMARTData(b) {
@@ -431,7 +436,9 @@ extension DriveReport {
         }
         lines.append("Verdict:            " + verdictText)
         func row(_ k: String, _ v: String) { lines.append(k.padding(toLength: 20, withPad: " ", startingAt: 0) + v) }
-        row("Drive's own check:", selfAssessment ?? "not available")
+        row("Drive's own check:", selfAssessment == "not reported"
+            ? "not reported by this adapter (verdict is from the attributes)"
+            : selfAssessment ?? "not available")
         if let life = summary.lifeUsedPercent {
             let srcs = summary.lifeUsedSources
             let detail = Set(srcs.map(\.percent)).count > 1

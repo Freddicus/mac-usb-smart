@@ -172,3 +172,20 @@ func setRaw(_ r: inout DriveReport, _ id: Int, _ raw: UInt64) {
     #expect(s.lifeUsedPercent == 4)               // Device Statistics only
     #expect(s.lifeUsedSources.map(\.source) == ["Device Statistics"])
 }
+
+@Test func emptyRegistersFromTheBridgeAreNotReportedNotUnknown() {
+    // Fixed-format sense from a JMicron JMS578 (2026-12-22): ASC/ASCQ 00/1D "registers available",
+    // but every register is zero, so neither "passed" (4F/C2) nor "failing" (F4/2C).
+    let jmicron: [UInt8] = [0x70, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x0A, 0x00, 0x00,
+                            0x00, 0x00, 0x00, 0x1D, 0x00, 0x00, 0x00, 0x00]
+    var p = pages("transcend-ssd220s")
+    p.returnStatusSense = jmicron
+    let r = DriveReport.build(transport: nil, pages: p)
+    #expect(r.selfAssessment == "not reported")
+    #expect(r.summary.verdict == "healthy")           // falls back to the attributes, like smartctl
+    #expect(r.render(.summary).contains("not reported by this adapter"))
+    // A real reply with DRDY set but odd LBA values stays "unknown".
+    var odd = jmicron; odd[4] = 0x50; odd[10] = 0x12; odd[11] = 0x34
+    p.returnStatusSense = odd
+    #expect(DriveReport.build(transport: nil, pages: p).selfAssessment == "unknown")
+}
