@@ -240,7 +240,7 @@ flowchart TB
 | 2026-12-22 | Insignia NS-PACS2B25(-C) `6655:a578` | Crucial m4 256 GB | UAS, USB 3 streams | Everything read; matches `smartctl` on Linux |
 | 2026-12-22 | Insignia NS-PACS2B25(-C) `6655:a578` | Transcend SSD220S 480 GB | UAS, USB 3 streams | Everything read; matches `smartctl` on Linux |
 | 2026-12-22 | JMicron JMS578 `152d:0578`, firmware 2.09 | Transcend SSD220S 480 GB | UAS, USB 3 streams | Attributes, thresholds and statistics read. macOS itself drives this adapter with Bulk-Only, but it also offers UAS. Its SMART RETURN STATUS reply has empty ATA registers, so the drive's own check shows "not reported" and the verdict comes from the attributes, as `smartctl` does. Its USB serial is the shared placeholder `0123456789ABCDEF`, so use `--location`. |
-| 2026-12-22 | Insignia + JMicron, as an AppleRAID span | Transcend read through the JMicron, with the m4 held | UAS, USB 3 streams | Set back online and remounted with no replug |
+| 2026-12-22 | Insignia + JMicron, as an AppleRAID span | Each drive in turn, with the other held | UAS, USB 3 streams | Set back online and remounted with no replug |
 | 2026-12-22 | Both Insignia adapters, as an AppleRAID span | Each drive in turn, with the other held | UAS, USB 3 streams | Auto unmount, read, and the set back online and remounted with no replug |
 | 2026-12-21 | Realtek card reader `0bda:0306` | (no SATA) | Bulk-Only | TEST UNIT READY and INQUIRY work |
 | 2026-12-21 | Insignia, as above | Crucial m4 | Bulk-Only | No answers; the adapter needs UAS once macOS has used it |
