@@ -109,13 +109,16 @@ if run(["git", "config", "user.signingkey"], allowFailure: true).out.isEmpty {
     die("git has no user.signingkey; the release tag must be signed")
 }
 if run(["gh", "auth", "status"], allowFailure: true).status != 0 { die("gh is not logged in") }
+/// The commit being released. Building and notarizing take a while, so this is checked again
+/// before publishing: the tag must hold exactly the code that was built.
+let releaseCommit = run(["git", "rev-parse", "HEAD"]).out
 /// Set when an earlier run tagged this commit but didn't finish publishing: skip the commit and
 /// tag, and do the rest (rebuild, sign, notarize, push, publish) again.
 var resuming = false
 if run(["git", "rev-parse", "-q", "--verify", "refs/tags/\(tag)"], allowFailure: true).status == 0 {
     if run(["gh", "release", "view", tag], allowFailure: true).status == 0 { die("\(tag) is already released") }
     let tagged = run(["git", "rev-parse", "\(tag)^{commit}"]).out
-    guard tagged == run(["git", "rev-parse", "HEAD"]).out else {
+    guard tagged == releaseCommit else {
         die("tag \(tag) exists but isn't HEAD; if it's a leftover, delete it with git tag -d \(tag)")
     }
     say("Tag \(tag) exists on HEAD with no release yet: finishing that release")
@@ -205,11 +208,11 @@ let bumpedSource = versionSource.replacingOccurrences(
 let worktree = ".build/release-worktree"
 run(["git", "worktree", "prune"])
 if FileManager.default.fileExists(atPath: worktree + "/.git") {
-    run(["git", "checkout", "-q", "--detach", "--force", run(["git", "rev-parse", "HEAD"]).out], in: worktree)
+    run(["git", "checkout", "-q", "--detach", "--force", releaseCommit], in: worktree)
     run(["git", "clean", "-q", "-fdx", "-e", ".build"], in: worktree)
 } else {
     try? FileManager.default.removeItem(atPath: worktree)
-    run(["git", "worktree", "add", "-q", "--detach", worktree, "HEAD"])
+    run(["git", "worktree", "add", "-q", "--detach", worktree, releaseCommit])
 }
 if bumpVersion {
     say("Building as version \(version) (the bump is committed only when publishing)")
@@ -273,8 +276,8 @@ let sha = run(["shasum", "-a", "256", zip]).out.split(separator: " ").first.map(
 try! "\(sha)  \(zipName)\n".write(toFile: zip + ".sha256", atomically: true, encoding: .utf8)
 
 // Release notes: commits since the previous tag.
-let previous = run(["git", "describe", "--tags", "--abbrev=0", "--exclude", tag], allowFailure: true)
-let range = previous.status == 0 ? "\(previous.out)..HEAD" : "HEAD"
+let previous = run(["git", "describe", "--tags", "--abbrev=0", "--exclude", tag, releaseCommit], allowFailure: true)
+let range = previous.status == 0 ? "\(previous.out)..\(releaseCommit)" : releaseCommit
 let changes = run(["git", "log", range, "--no-merges", "--format=- %s"]).out
 // "Developer ID Application: Org Name (TEAMID)" -> "Org Name"
 let signerOrg = signer.name.replacingOccurrences(of: "Developer ID Application: ", with: "")
@@ -317,13 +320,24 @@ if dryRun {
 
 // MARK: - Publish
 
-// If anything below fails, running the same command again finishes the job: the preflight sees
-// the tag on HEAD with no release and resumes.
+if run(["git", "rev-parse", "--abbrev-ref", "HEAD"]).out != "main"
+    || run(["git", "rev-parse", "HEAD"]).out != releaseCommit
+    || !run(["git", "status", "--porcelain"]).out.isEmpty {
+    die("this checkout changed while the release was being built, so the tag wouldn't match the binary. "
+        + "Nothing was committed, tagged or published; run this again when main is ready")
+}
+
+// If anything below fails, running the same command again finishes the job. A failed commit is
+// undone here; after that, the preflight sees the tag on HEAD with no release and resumes.
 if bumpVersion {
     say("Committing the version bump")
     // The only write to this checkout: the same edit the release was built with, committed at once.
     try! bumpedSource.write(toFile: versionFile, atomically: true, encoding: .utf8)
-    run(["git", "commit", "-q", "-S", "-m", "Release \(tag)", versionFile])
+    let commit = run(["git", "commit", "-q", "-S", "-m", "Release \(tag)", versionFile], allowFailure: true, withStderr: true)
+    if commit.status != 0 {
+        run(["git", "checkout", "-q", releaseCommit, "--", versionFile])
+        die("could not commit the version bump (undone; run this again):\n\(commit.out)")
+    }
 }
 if !resuming {
     say("Tagging \(tag) (signed)")

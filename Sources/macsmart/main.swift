@@ -278,7 +278,7 @@ func prepareDrive(service: io_service_t, _ o: ReadOptions) -> [AdapterInfo] {
         case .refused(let e):
             fail("could not unmount \(v.name): \(e). Close anything using it and try again.")
         case .unfinished(let why):
-            // Disk Arbitration may still finish it later; restore treats a mounted volume as back.
+            // Disk Arbitration may still finish it later; restore waits for that.
             unmountedVolumes.append(v)
             exitIfCancelled()
             fail("could not unmount \(v.name): \(why)")
@@ -341,11 +341,12 @@ func holdSiblings(_ siblings: [AdapterInfo], alongside bot: Transport) {
 func giveToSudoUser(_ path: String) {
     guard let u = ProcessInfo.processInfo.environment["SUDO_UID"].flatMap({ uid_t($0) }),
           let g = ProcessInfo.processInfo.environment["SUDO_GID"].flatMap({ gid_t($0) }) else { return }
-    _ = chown(path, u, g)
+    _ = lchown(path, u, g)
 }
 
 func cmdRead(_ o: ReadOptions) {
-    guard getuid() == 0 else { fail("needs root to capture the adapter: run with sudo") }
+    // Check everything that can be wrong with the request before touching the drive.
+    let names = DriveDBLoader.load(o.driveDB)
     let service: io_service_t
     switch findUSBDevice(serial: o.serial.isEmpty ? nil : o.serial, location: o.location) {
     case .none: fail("no USB device matches (see `macsmart list`)")
@@ -353,7 +354,14 @@ func cmdRead(_ o: ReadOptions) {
     case .found(let s): service = s
     }
     defer { IOObjectRelease(service) }
+    // Capturing a hub or a keyboard would detach it, and everything behind it.
+    guard isMassStorage(service) else {
+        fail("\(registryProperty(service, "USB Product Name") as? String ?? "that USB device") is not a USB storage adapter (see `macsmart list`)")
+    }
+    guard getuid() == 0 else { fail("needs root to capture the adapter: run with sudo") }
     installSignalHandlers()
+    let unreadDrives = DriveReport.unreadDrivesProblem(
+        physicalDisks: disks(under: service).filter { $0.isWhole && !$0.isVirtual }.map(\.bsdName))
     let siblings = prepareDrive(service: service, o)
     exitIfCancelled()
 
@@ -391,18 +399,20 @@ func cmdRead(_ o: ReadOptions) {
     holdSiblings(siblings, alongside: bot)
 
     if o.format != .json { status("Reading through \(bot.name)...") }
-    let (pages, problems) = collect(bot)
+    var (pages, problems) = collect(bot)
+    if let unreadDrives { problems.append(unreadDrives) }
     bot.close()
     releaseHeldAdapters()
     if bot.interrupted || cancellation.cancelled { status("interrupted; adapter released"); restoreVolumes(); exit(130) }
     restoreVolumes()
 
     if let d = o.dumpDir { save(pages, to: d) }
-    finish(DriveReport.build(transport: bot.name, pages: pages, problems: problems, names: DriveDBLoader.load(o.driveDB)), o.format)
+    finish(DriveReport.build(transport: bot.name, pages: pages, problems: problems, names: names), o.format)
 }
 
 /// Read everything the report needs. Failures are recorded, not fatal: a partial report
-/// (say, attributes but no statistics) is still worth showing.
+/// (say, attributes but no statistics) is still worth showing. Pages that arrive short are kept
+/// as they are: `DriveReport.build` reports them.
 func collect(_ t: Transport) -> (RawPages, [String]) {
     var p = RawPages()
     var problems: [String] = []
@@ -437,12 +447,12 @@ func collect(_ t: Transport) -> (RawPages, [String]) {
         return (p, problems)
     }
     let idr = run(Commands.identifyDevice())
-    guard let idr, idr.status == .passed, let id = IdentifyData(idr.data) else {
-        // Only blame SAT support when the adapter answered; a transfer error is already recorded.
-        if idr != nil { problems.append("IDENTIFY DEVICE was refused: this adapter may not support SAT ATA pass-through") }
+    if let idr, idr.status == .passed { p.identify = idr.data }
+    guard let id = p.identify.flatMap(IdentifyData.init) else {
+        // Only blame SAT support when the adapter refused; a transfer error is already recorded.
+        if let idr, idr.status != .passed { problems.append("IDENTIFY DEVICE was refused: this adapter may not support SAT ATA pass-through") }
         return (p, problems)
     }
-    p.identify = idr.data
     guard id.smartSupported, id.smartEnabled else { return (p, problems) }
 
     // SMART RETURN STATUS answers in the ATA registers, inside sense data. CK_COND makes the
@@ -463,22 +473,12 @@ func collect(_ t: Transport) -> (RawPages, [String]) {
 }
 
 func save(_ p: RawPages, to dir: String) {
-    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-    giveToSudoUser(dir)
-    typealias F = RawPages.File
-    // Remove page files from an earlier read so `show` never mixes two reads.
-    for name in [F.inquiry, F.identify, F.returnStatusSense, F.smartData, F.smartThresholds]
-        + (1...7).map({ F.deviceStatistics(page: $0) }) {
-        try? FileManager.default.removeItem(atPath: URL(fileURLWithPath: dir).appendingPathComponent(name).path)
-    }
-    let files: [(String, [UInt8]?)] = [(F.inquiry, p.inquiry), (F.identify, p.identify), (F.returnStatusSense, p.returnStatusSense),
-                                       (F.smartData, p.smartData), (F.smartThresholds, p.smartThresholds)]
-        + p.deviceStatistics.map { (F.deviceStatistics(page: $0.key), $0.value) }
-    for (name, bytes) in files {
-        guard let bytes else { continue }
-        let url = URL(fileURLWithPath: dir).appendingPathComponent(name)
-        do { try Data(bytes).write(to: url); giveToSudoUser(url.path) }
-        catch { status("could not save \(url.path): \(error)") }
+    do {
+        for created in try p.save(to: URL(fileURLWithPath: dir)) { giveToSudoUser(created.path) }
+    } catch RawPages.SaveError.nothingRead {
+        status("not saving to \(dir): nothing was read from the drive")
+    } catch {
+        status("could not save to \(dir): \(error.localizedDescription)")
     }
 }
 

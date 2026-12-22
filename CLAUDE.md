@@ -30,7 +30,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 ## smartmontools' drivedb.h (optional, runtime only)
 
 - **Never copy `drivedb.h`, or code from smartmontools, into this repo.** It's GPL. `DriveDB.swift` reimplements the format and smartctl's formatting rules. The test database in `DriveDBTests.swift` is our own text.
-- **Everything must work without it:** generic names, same verdict and exit code. Test that path with `--no-drivedb`, or run the binary under `sandbox-exec` denying reads of `/opt/homebrew/share/smartmontools`.
+- **Everything must work without it:** generic names, same verdict and exit code. The one exception is an SSD that reuses attribute 197 or 198: without its database entry it can get a false WATCH, and the warning says the meaning is uncertain. Don't silence it; on most drives it means bad sectors. Test that path with `--no-drivedb`, or run the binary under `sandbox-exec` denying reads of `/opt/homebrew/share/smartmontools`.
 - **Packaging:** the Homebrew formula should depend on smartmontools as *recommended*, so `--without-smartmontools` is possible. A tap allows that; homebrew-core doesn't allow options.
 - **The real file comments out its array declaration** (smartctl `#include`s it inside an array), so entries can sit at the top brace level.
 
@@ -38,6 +38,8 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 
 - **Capture resets the device on release** (`IOUSBHostDevice.destroy()`). macOS then re-attaches its drivers, and the BSD disk numbers change. `Volumes.swift` finds the volumes again by UUID.
 - **Every exit path after an unmount must release held adapters and call `restoreVolumes()`.** `fail()` and `exitIfCancelled()` already do both. Don't add an `exit()` that skips them, and add an `exitIfCancelled()` checkpoint around any new slow step before or after capture.
+- **An unmount we stop waiting for can still finish later.** Until it does, the volume still looks mounted. `VolumeRestorer` waits for Disk Arbitration's answer before it calls a volume back.
+- **A stalled data phase can end with a good status and missing data.** Keep the short page: `DriveReport.build` reports it, and won't call the drive healthy if it was IDENTIFY, SMART data or thresholds. A short Device Statistics page is only listed as a problem, because the log is optional and some adapters may not pass it through.
 - **Signals (INT, TERM, HUP) only set a flag** (`Cancellation`) and abort the transfer in flight. The main thread does the cleanup.
 - **Right after capture, creating the `IOUSBHostInterface` can fail** ("Failed [super init]", 0xE00002C9) while macOS is still tearing down its drivers, for example as an AppleRAID set is dismantled. `openInterface` retries for about 3 s. Capture the target drive and open its transport *before* holding RAID siblings.
 - **The Insignia never answers Bulk-Only,** so a UAS failure that falls back to Bulk-Only just times out. `collect()` stops after TEST UNIT READY and INQUIRY both fail at the transport level.
@@ -81,6 +83,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
   - signs with the Developer ID that expires last, with a secure timestamp and the hardened runtime;
   - notarizes;
   - commits the version bump, makes a GPG-signed tag, pushes, and publishes the GitHub release.
+- **Leave the checkout alone while it runs.** If `main` or a file changes during the build or notarization, it stops before committing, tagging or publishing.
 - **It builds in its own git worktree,** `.build/release-worktree`, which is kept between runs. The main checkout is only written to when a real run commits the version bump.
 - **Signing happens on the maintainer's Mac, by design.** The Freddicus Game Studios Developer ID key stays in the keychain and is never put in GitHub secrets. CI only builds and tests.
 - **Notarization uses the keychain profile `OMG_Notary`** (override with `NOTARY_PROFILE` or `--notary-profile`). It is the Freddicus Game Studios profile that the maintainer's game ship scripts also use.

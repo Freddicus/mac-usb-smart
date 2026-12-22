@@ -64,9 +64,12 @@ public struct DriveReport: Codable, Equatable, Sendable {
     public var attributeNames = AttributeNamesInfo(source: "generic")
     /// True when the adapter answered nothing at all (a transport problem, not the drive).
     public var adapterSilent = false
-    /// Integrity of what was read; a bad checksum means the verdict can't be trusted.
+    /// Integrity of what was read; an incomplete page counts as a bad checksum. Either one means
+    /// the verdict can't be trusted.
     public var identifyChecksumValid: Bool?
     public var smartChecksumValid: Bool?
+    public var thresholdsChecksumValid: Bool?
+    /// True when sound thresholds were read for at least one attribute.
     public var thresholdsRead = false
 
     public struct Bridge: Codable, Equatable, Sendable {
@@ -168,6 +171,14 @@ extension DriveReport {
             r.bridge = Bridge(vendor: q.vendor, product: q.product, revision: q.revision)
         }
         let id = pages.identify.flatMap(IdentifyData.init)
+        /// Record a page that is shorter than a sector. The transport reports success with missing
+        /// data when the data phase stalls but the command's status is good.
+        func incomplete(_ page: [UInt8]?, _ name: String) -> Bool {
+            guard let page, page.count != 512 else { return false }
+            r.problems.append("\(name): incomplete, the adapter returned \(page.count) of 512 bytes")
+            return true
+        }
+        if incomplete(pages.identify, "IDENTIFY data") { r.identifyChecksumValid = false }
         if let id {
             r.drive = Drive(model: id.model, serial: id.serial, firmware: id.firmware, capacityBytes: id.capacityBytes,
                             logicalSectorSize: id.logicalSectorSize, rotationRate: id.rotationRate,
@@ -201,8 +212,20 @@ extension DriveReport {
                 r.selfAssessment = empty ? "not reported" : "unknown"
             }
         }
+        if incomplete(pages.smartData, "SMART data") { r.smartChecksumValid = false }
+        if incomplete(pages.smartThresholds, "SMART thresholds") { r.thresholdsChecksumValid = false }
         if let b = pages.smartData, var smart = SMARTData(b) {
-            if let t = pages.smartThresholds, t.count == 512 { smart.applyThresholds(t); r.thresholdsRead = true }
+            if let t = pages.smartThresholds, t.count == 512 {
+                let valid = t.reduce(UInt8(0)) { $0 &+ $1 } == 0
+                r.thresholdsChecksumValid = valid
+                // Garbled thresholds could fail a good drive or pass a bad one, so they aren't used.
+                if valid {
+                    smart.applyThresholds(t)
+                    r.thresholdsRead = smart.attributes.contains { $0.threshold != nil }
+                } else {
+                    r.problems.append("SMART thresholds have a bad checksum; not used")
+                }
+            }
             r.smartChecksumValid = smart.checksumValid
             if !smart.checksumValid { r.problems.append("SMART data has a bad checksum; values may be garbled") }
             r.attributes = smart.attributes.map { a in
@@ -220,6 +243,7 @@ extension DriveReport {
             }
         }
         for page in pages.deviceStatistics.keys.sorted() {
+            _ = incomplete(pages.deviceStatistics[page], "Device Statistics page \(page)")
             r.statistics += DeviceStatistics.parse(page: page, pages.deviceStatistics[page]!).map {
                 Statistic(page: $0.page, offset: $0.offset, name: $0.name, value: $0.value)
             }
@@ -228,9 +252,11 @@ extension DriveReport {
         return r
     }
 
-    /// Attribute 202 means "percent of life used" only on Crucial/Micron SSDs.
+    /// Attribute 202 means "percent of life used" only on Crucial/Micron SSDs, and not on the
+    /// early Crucial M225, whose Indilinx controller counts flash error bits there.
     var isCrucialOrMicron: Bool {
         guard let m = drive?.model.uppercased() else { return false }
+        if m.hasPrefix("CRUCIAL_CT") && m.hasSuffix("M225") { return false }
         return m.hasPrefix("CT") || m.hasPrefix("M4-") || m.hasPrefix("MTFD") || m.contains("CRUCIAL") || m.contains("MICRON")
     }
 
@@ -250,19 +276,27 @@ extension DriveReport {
         return a
     }
 
-    /// A raw value read as a count: the low 32 bits (of the entry's byte order, if it gives one).
-    static func count(_ a: Attribute) -> UInt64 { (a.orderedRaw ?? a.raw) & 0xFFFF_FFFF }
+    /// The part of a raw value (in the entry's byte order, if it gives one) that is the count.
+    /// The bits above it hold something else, which `rawDisplay` shows in parentheses.
+    static func count(_ a: Attribute) -> UInt64 {
+        let v = a.orderedRaw ?? a.raw
+        switch RawFormat(rawValue: a.format) ?? .raw48 {
+        case .raw16Raw16: return v & 0xFFFF
+        case .raw24Raw8: return v & 0xFF_FFFF
+        default: return v & 0xFFFF_FFFF
+        }
+    }
 
     /// Power-on hours from attribute 9. Only a drive's own entry can say the counter is in
-    /// minutes/seconds/half-minutes; otherwise the low 32 bits, as without drivedb.
+    /// minutes/seconds/half-minutes; otherwise it is a count of hours, as without drivedb.
     static func hours(_ a: Attribute) -> UInt64? {
         let v = a.orderedRaw ?? a.raw
-        guard a.definedForDrive else { return v & 0xFFFF_FFFF }
+        guard a.definedForDrive else { return count(a) }
         switch RawFormat(rawValue: a.format) ?? .raw48 {
         case .min2hour: return ((v & 0xFFFF) + (((v >> 16) & 0xFFFF) << 16)) / 60
         case .sec2hour: return v / 3600
         case .halfmin2hour: return v / 120
-        case .msec24hour32, .raw24Raw8, .raw48: return v & 0xFFFF_FFFF
+        case .msec24hour32, .raw24Raw8, .raw48: return count(a)
         default: return nil
         }
     }
@@ -347,15 +381,27 @@ extension DriveReport {
         if let w = r.attributeNames.warning {
             add("note", "smartmontools' database has a note for this drive: \(w)")
         }
+        /// Some SSDs reuse these IDs. Unless this model's own database entry settles the meaning,
+        /// keep the warning (it may be real) but say so.
+        func doubt(_ id: Int) -> String {
+            guard (r.drive?.rotationRate ?? 0) <= 1, r.attributeNames.driveFamily == nil else { return "" }
+            return " Some SSDs use attribute \(id) for something else, and "
+                + (r.attributeNames.source == "drivedb" ? "smartmontools' database has no entry for this model."
+                   : "only smartmontools' database can tell; it wasn't used.")
+        }
         // Word lists cover the names drivedb.h gives these IDs when they keep their meaning.
         if let n = count(5, "Realloc", "Retired", "Retried", "Bad_Bl") {
             add("warning", "\(n) reallocated sector\(n == 1 ? "" : "s"): the drive has replaced areas that went bad. Watch whether this grows.", 5)
         }
+        if let a = r.attribute(5), !a.definedForDrive, a.raw > DriveReport.count(a) {
+            add("note", "Attribute 5's raw value holds more than the count of reallocated sectors (\(a.rawDisplay.isEmpty ? "\(a.raw)" : a.rawDisplay)). "
+                + "What the rest means on this model isn't known.", 5)
+        }
         if let n = count(197, "Pending", "Unc", "Read_Failure") {
-            add("warning", "\(n) sector\(n == 1 ? "" : "s") waiting to be reallocated (unreadable right now). Back up this drive.", 197)
+            add("warning", "\(n) sector\(n == 1 ? "" : "s") waiting to be reallocated (unreadable right now). Back up this drive.\(doubt(197))", 197)
         }
         if let n = count(198, "Uncor", "Offline_Unc", "UErr", "UNC") {
-            add("warning", "\(n) uncorrectable sector\(n == 1 ? "" : "s") found by the drive's offline scan. Back up this drive.", 198)
+            add("warning", "\(n) uncorrectable sector\(n == 1 ? "" : "s") found by the drive's offline scan. Back up this drive.\(doubt(198))", 198)
         }
         if let n = count(187, "Uncorr", "Unc_", "_UE_") ?? r.statistic(page: 4, offset: 0x08).flatMap({ $0 > 0 ? $0 : nil }) {
             add("warning", "\(n) read error\(n == 1 ? "" : "s") the drive could not correct.", 187)
@@ -380,16 +426,20 @@ extension DriveReport {
         // Enough trustworthy data to call a drive healthy: a clear self-assessment, or attributes
         // with their thresholds. Garbled pages never produce "healthy".
         let garbled = r.smartChecksumValid == false || r.identifyChecksumValid == false
+        // Bad thresholds weren't used, so what the attributes themselves warn about still stands.
+        let thresholdsGarbled = r.thresholdsChecksumValid == false
+        let warned = f.contains { $0.level == "warning" }
         let judged = r.selfAssessment == "passed" || r.selfAssessment == "failing"
             || (!r.attributes.isEmpty && r.thresholdsRead && r.smartChecksumValid == true)
-        if garbled {
-            add("warning", "Some data failed its checksum, so these numbers may be garbled. Read the drive again.")
+        if garbled || thresholdsGarbled {
+            add("warning", "Some data was incomplete or failed its checksum, so this report can't be trusted fully. Read the drive again.")
         }
         s.findings = f
         // The drive's own "failing" comes from the sense data, independent of the SMART page.
         if r.selfAssessment == "failing" || (f.contains(where: { $0.level == "failing" }) && !garbled) { s.verdict = "failing" }
         else if garbled { s.verdict = "unknown" }
-        else if f.contains(where: { $0.level == "warning" }) { s.verdict = "watch" }
+        else if warned { s.verdict = "watch" }
+        else if thresholdsGarbled { s.verdict = "unknown" }
         else if judged { s.verdict = "healthy" }
         return s
     }
@@ -529,5 +579,15 @@ enum Fmt {
         while x >= 1000 && i < units.count - 1 { x /= 1000; i += 1 }
         if i == 0 { return "\(v) bytes" }
         return String(format: x >= 100 ? "%.0f %@" : "%.1f %@", x, units[i])
+    }
+}
+
+extension DriveReport {
+    /// Every command goes to the adapter's first logical unit. When it presents several drives
+    /// (a two-bay dock, say), the report must not pass for all of them.
+    public static func unreadDrivesProblem(physicalDisks: [String]) -> String? {
+        guard physicalDisks.count > 1 else { return nil }
+        return "this adapter has \(physicalDisks.count) drives (\(physicalDisks.sorted().joined(separator: ", "))), "
+            + "but only the first one it offers was read; this report says nothing about the others"
     }
 }

@@ -48,12 +48,16 @@ func summary(_ attributes: [DriveReport.Attribute], drive: String = "transcend-s
     }
 }
 
-@Test func countsUseThirtyTwoBitsWithOrWithoutDrivedb() {
-    // Generic formats (5 is raw16(raw16)) change the display, not the count behind the verdict.
+@Test func countsUseOnlyTheFormatsCountField() {
+    // raw16(raw16): the count is the low 16 bits; the words above it are something else.
+    func reallocated(_ raw: UInt64, _ format: RawFormat, _ source: String) -> DriveReport.Summary {
+        summary([attr(5, "Reallocated_Sector_Ct", raw: raw, format: format)], source: source)
+    }
     for source in ["generic", "drivedb"] {
-        let s = summary([attr(5, "Reallocated_Sector_Ct", raw: 0x0001_0000, format: .raw16Raw16)], source: source)
-        #expect(s.verdict == "watch", "\(source)")
-        #expect(s.findings.first?.message.contains("65,536") == true || s.findings.first?.message.contains("65536") == true)
+        #expect(reallocated(0x0001_0000, .raw16Raw16, source).verdict == "healthy", "\(source)")
+        let s = reallocated(0x0001_0007, .raw16Raw16, source)
+        #expect(s.verdict == "watch" && s.findings.first?.message.hasPrefix("7 reallocated") == true, "\(source)")
+        #expect(reallocated(0x0001_0000, .raw48, source).verdict == "watch", "\(source)")
     }
 }
 
@@ -66,7 +70,7 @@ func summary(_ attributes: [DriveReport.Attribute], drive: String = "transcend-s
 @Test func powerOnHoursUnitsComeOnlyFromTheDriveEntry() {
     func hours(_ a: DriveReport.Attribute) -> UInt64? { summary([a], keepStatistics: false).powerOnHours }
     #expect(hours(attr(9, "Power_On_Seconds", raw: 7200, forDrive: true, format: .sec2hour)) == 2)
-    #expect(hours(attr(9, "Power_On_Hours", raw: 0x0100_0010, format: .raw24Raw8)) == 0x0100_0010)   // generic: 32 bits
+    #expect(hours(attr(9, "Power_On_Hours", raw: 0x0100_0010, format: .raw24Raw8)) == 0x10)   // raw24(raw8): 24 bits are hours
     #expect(hours(attr(9, "Proprietary_9", raw: 5, forDrive: true)) == nil)
 }
 

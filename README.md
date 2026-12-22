@@ -53,7 +53,10 @@ macsmart show ~/m4               # report from saved pages, no root
 `read` refuses when:
 - a volume on the drive is in use, so it can't be unmounted (it never forces an unmount);
 - the drive is in an AppleRAID set, unless you pass `--allow-raid-member`;
-- the serial matches more than one adapter (use `--location`).
+- the serial matches more than one adapter (use `--location`);
+- the USB device you name isn't a storage adapter.
+
+**Docks with several drives:** only the first drive an adapter offers is read. The report says so when there are others.
 
 **Exit codes:** 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage.
 
@@ -162,13 +165,15 @@ The verdict comes from the drive's own check, the attribute thresholds, and a fe
 ```mermaid
 flowchart TD
     a{"Drive's own check<br/>says failing?"} -- yes --> F["FAILING"]
-    a -- no --> g{"IDENTIFY or SMART page<br/>failed its checksum?"}
+    a -- no --> g{"IDENTIFY or SMART page<br/>incomplete or bad checksum?"}
     g -- yes --> X["UNKNOWN"]
     g -- no --> p{"A pre-failure attribute<br/>at its threshold now?"}
     p -- yes --> F
     p -- no --> b{"Reallocated / pending / uncorrectable > 0,<br/>pre-failure threshold hit in the past,<br/>age attribute at threshold now,<br/>or ≥ 100% life used?"}
     b -- yes --> W["WATCH"]
-    b -- no --> c{"Clear self-check, or attributes<br/>with their thresholds?"}
+    b -- no --> t{"Thresholds page<br/>incomplete or bad checksum?"}
+    t -- yes --> X
+    t -- no --> c{"Clear self-check, or attributes<br/>with their thresholds?"}
     c -- yes --> H["HEALTHY"]
     c -- no --> X
 ```
@@ -179,7 +184,8 @@ flowchart TD
   - ≥ 80% life used;
   - temperature attributes past their limit (the drive ran hot, which isn't a failure);
   - age attributes that once hit their threshold.
-- **Life used** is the larger of the standard Device Statistics value and, on Crucial/Micron SSDs only, attribute 202.
+- **Garbled thresholds** are never used. What the attributes warn about still counts.
+- **Life used** is the larger of the standard Device Statistics value and, on Crucial/Micron SSDs only (except the old Crucial M225), attribute 202.
 - **Data written and read** come only from Device Statistics. Vendor attributes (241/242) use units that vary by model.
 - **Checks follow the names.** A count like "reallocated sectors" is only checked when the attribute's name says that's what the ID means for this drive.
 
@@ -191,9 +197,9 @@ SMART attribute IDs mean different things on different drives. When smartmontool
 |---|---|---|
 | Attribute names | per drive model and firmware | built-in generic table |
 | Raw values | smartctl's formats | smartctl's default formats for common IDs, otherwise one number |
-| Verdict and summary | same | same |
-| Exit code | same | same |
+| Verdict and exit code | same | same, except on SSDs that reuse an ID (below) |
 
+- **SSDs that reuse an ID:** a few models store something else in 197 or 198 (some OCZ SSDs count host reads in 198). Only the database can tell, so without it they can get a false WATCH. The warning says the meaning is uncertain. It isn't hidden, because on most drives it means bad sectors.
 - **Where it looks:** `drivedb.h` under `share/smartmontools` in `/opt/homebrew`, `/usr/local` or `/opt/local`. Local additions in `etc/smart_drivedb.h` are read first, as smartctl does.
 - **`--drivedb FILE`** uses a specific file. It's an error if that file can't be read.
 - **`--no-drivedb`** forces the generic names.
@@ -220,13 +226,16 @@ flowchart TB
         desc["Descriptors.swift<br/>endpoints, pipes, streams"]
         pars["Parsers.swift<br/>INQUIRY, IDENTIFY, SMART,<br/>statistics, sense"]
         rep["Report.swift<br/>report, assessment, rendering"]
+        dump["Dump.swift<br/>save --dump pages"]
+        vres["VolumeRestore.swift<br/>when a volume is back"]
         names["AttributeNames.swift"]
     end
     main --> reg & cap & rep & vol
     cap --> desc
     botT --> cap & botC & cmds
     uasT --> cap & uasC & cmds
-    main --> botT & uasT
+    main --> botT & uasT & dump
+    vol --> vres
     rep --> pars & names
 ```
 

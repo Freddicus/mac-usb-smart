@@ -76,7 +76,7 @@ func disks(under entry: io_registry_entry_t) -> [DiskInfo] {
         out.append(DiskInfo(bsdName: bsd,
                             content: registryProperty(e, "Content") as? String ?? "",
                             isWhole: registryProperty(e, "Whole") as? Bool ?? false,
-                            isVirtual: hasAncestor(e, below: entry) { $0.hasPrefix("AppleRAID") || $0.hasPrefix("AppleAPFS") }))
+                            isVirtual: hasAncestor(e, below: entry) { $0.hasPrefix("AppleRAID") || $0.hasPrefix("AppleAPFS") || $0.hasPrefix("CoreStorage") }))
     }
     return out
 }
@@ -144,7 +144,16 @@ func hasAncestor(_ e: io_registry_entry_t, below top: io_registry_entry_t, where
     return false
 }
 
-/// USB devices that expose a mass-storage interface (class 0x08).
+/// True if this USB device has a mass-storage interface (class 0x08) of its own.
+func isMassStorage(_ device: io_service_t) -> Bool {
+    var found = false
+    forEachChild(of: device) { child in
+        if (registryProperty(child, "bInterfaceClass") as? Int) == 8 { found = true }
+    }
+    return found
+}
+
+/// USB devices that expose a mass-storage interface.
 func massStorageAdapters() -> [AdapterInfo] {
     var out: [AdapterInfo] = []
     var iter: io_iterator_t = 0
@@ -152,11 +161,7 @@ func massStorageAdapters() -> [AdapterInfo] {
     defer { IOObjectRelease(iter) }
     while case let dev = IOIteratorNext(iter), dev != 0 {
         defer { IOObjectRelease(dev) }
-        var isStorage = false
-        forEachChild(of: dev) { child in
-            if (registryProperty(child, "bInterfaceClass") as? Int) == 8 { isStorage = true }
-        }
-        guard isStorage else { continue }
+        guard isMassStorage(dev) else { continue }
         out.append(AdapterInfo(
             product: registryProperty(dev, "USB Product Name") as? String ?? "?",
             vendorID: registryProperty(dev, "idVendor") as? Int ?? 0,

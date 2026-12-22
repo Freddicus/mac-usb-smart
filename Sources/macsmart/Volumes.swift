@@ -4,13 +4,7 @@
 import DiskArbitration
 import Foundation
 import IOKit
-
-struct Volume {
-    let bsdName: String
-    let name: String
-    let uuid: String?
-    let mountPoint: String
-}
+import MacSmartCore
 
 /// The result box a Disk Arbitration callback fills in.
 private final class DAResult {
@@ -21,6 +15,8 @@ private final class DAResult {
 final class VolumeManager {
     private let session: DASession
     private let queue = DispatchQueue(label: "macsmart.diskarbitration")
+    /// Unmounts we stopped waiting for, by BSD name. Disk Arbitration may still finish them.
+    private var unfinishedUnmounts: [String: DAResult] = [:]
 
     init?() {
         guard let s = DASessionCreate(kCFAllocatorDefault) else { return nil }
@@ -61,8 +57,11 @@ final class VolumeManager {
         }, ctx)
         let deadline = Date().addingTimeInterval(timeout)
         while box.done.wait(timeout: .now() + 0.2) == .timedOut {
-            if cancelled() { return .unfinished("interrupted") }
-            if Date() > deadline { return .unfinished("timed out") }
+            let why = cancelled() ? "interrupted" : Date() > deadline ? "timed out" : nil
+            if let why {
+                unfinishedUnmounts[v.bsdName] = box
+                return .unfinished(why)
+            }
         }
         return box.error.map { .refused($0) } ?? .unmounted
     }
@@ -80,40 +79,28 @@ final class VolumeManager {
         return box.error
     }
 
-    /// After the adapter is released: wait for each volume (matched by UUID, since BSD
-    /// numbers change on re-attach) to reappear, mount it if macOS didn't, and report.
-    /// Returns the volumes that did not come back.
-    func restore(_ volumes: [Volume], timeout: TimeInterval = 45, progress: (String) -> Void) -> [Volume] {
-        var pending = volumes
-        let deadline = Date().addingTimeInterval(timeout)
-        var firstSeen: [String: Date] = [:]
-        var mountTried = Set<String>()
-        while !pending.isEmpty && Date() < deadline {
-            let mounts = mountPoints()
-            let present = allDiskBSDNames()
-            pending.removeAll { v in
-                // Match by volume UUID (BSD numbers change on re-attach); without one, by the
-                // original BSD name if it still holds a volume of the same name.
-                let match: String? = v.uuid != nil
-                    ? present.first { describe($0).uuid == v.uuid }
-                    : present.first { $0 == v.bsdName && describe($0).name == v.name }
-                guard let bsd = match else { return false }
-                if let mp = mounts[bsd] {
-                    progress("\(v.name) is back at \(mp)")
-                    return true
-                }
-                // Give automount a moment, then mount it ourselves (once).
-                let seen = firstSeen[bsd] ?? Date()
-                firstSeen[bsd] = seen
-                if Date().timeIntervalSince(seen) > 3, !mountTried.contains(bsd) {
-                    mountTried.insert(bsd)
-                    if let e = mount(bsdName: bsd) { progress("could not mount \(v.name): \(e)") }
-                }
-                return false
-            }
-            if !pending.isEmpty { Thread.sleep(forTimeInterval: 0.5) }
-        }
-        return pending
+    /// After the adapter is released: wait for each volume to reappear, mount it if macOS didn't,
+    /// and report. Returns the volumes that did not come back.
+    func restore(_ volumes: [Volume], progress: (String) -> Void) -> [Volume] {
+        VolumeRestorer(find: find, unmountPending: unmountPending, mount: { self.mount(bsdName: $0) })
+            .restore(volumes, progress: progress)
+    }
+
+    /// Match by volume UUID (BSD numbers change on re-attach); without one, by the original
+    /// BSD name if it still holds a volume of the same name.
+    private func find(_ v: Volume) -> (bsdName: String, mountPoint: String?)? {
+        let present = allDiskBSDNames()
+        let match = v.uuid != nil
+            ? present.first { describe($0).uuid == v.uuid }
+            : present.first { $0 == v.bsdName && describe($0).name == v.name }
+        return match.map { ($0, mountPoints()[$0]) }
+    }
+
+    private func unmountPending(_ v: Volume) -> Bool {
+        guard let box = unfinishedUnmounts[v.bsdName] else { return false }
+        if box.done.wait(timeout: .now()) == .timedOut { return true }
+        unfinishedUnmounts[v.bsdName] = nil
+        return false
     }
 
     // MARK: helpers
