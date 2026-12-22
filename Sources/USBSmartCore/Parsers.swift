@@ -234,7 +234,9 @@ public enum Sense {
             return nil
         }
         if code == 0x70 || code == 0x71 {
-            guard s.count >= 12 else { return nil }
+            // Only ASC/ASCQ 00/1D ("ATA PASS-THROUGH INFORMATION AVAILABLE") carries registers;
+            // anything else (e.g. ILLEGAL REQUEST) would be misread as registers 00/00.
+            guard s.count >= 14, s[12] == 0x00, s[13] == 0x1D else { return nil }
             // INFORMATION: [3]=error [4]=status [5]=device [6]=count; COMMAND-SPECIFIC: [9]=LBA(7:0) [10]=LBA(15:8) [11]=LBA(23:16)
             return ATARegisters(error: s[3], status: s[4], lbaMid: s[10], lbaHigh: s[11])
         }

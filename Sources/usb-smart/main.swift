@@ -2,10 +2,12 @@
 // which smartctl can't do because Apple's USB storage driver has no ATA pass-through.
 //
 //   usb-smart list
-//   sudo usb-smart read <USB serial | --location 0xLOCATION> [--dump DIR] [--allow-raid-member] [--verbose]
+//   sudo usb-smart read [<USB serial> | --location 0xLOCATION] [--details | --json] [--dump DIR]
 //
-// Read-only: only INQUIRY, IDENTIFY DEVICE, SMART READ DATA/THRESHOLDS/RETURN STATUS,
-// and READ LOG EXT are ever sent.
+//   usb-smart show <dump folder>
+//
+// Read-only: only TEST UNIT READY, INQUIRY, REQUEST SENSE, IDENTIFY DEVICE,
+// SMART READ DATA/THRESHOLDS/RETURN STATUS and READ LOG EXT are ever sent.
 
 import Foundation
 import IOKit
@@ -20,21 +22,27 @@ let usage = """
 usage:
   usb-smart list
       Show USB storage adapters, their USB serial numbers and the disks on them.
-  sudo usb-smart read <USB serial> [--dump DIR] [--allow-raid-member] [--verbose]
-  sudo usb-smart read --location 0xLOCATION [...]
+
+  sudo usb-smart read [<USB serial> | --location 0xLOCATION] [options]
       Capture the adapter, read the drive's SMART data, then hand the adapter back to macOS.
       The drive disappears from macOS while this runs, so nothing on it may be mounted.
-      Pick the adapter by USB serial, or by USB location (from `list`) when serials are
-      missing or shared by several adapters.
-      --dump DIR            also save the raw 512-byte sectors to DIR
-      --allow-raid-member   proceed even if the drive is part of an AppleRAID set (eject the
-                            whole set first; a member pulled from a live set gets marked Failed)
-      --verbose             trace every USB command and transfer
-      --timeout SEC         per-transfer timeout (default 60; use ~5 when experimenting)
-      --transport T         auto (default: UAS if the adapter offers it, else Bulk-Only), uas or bot
-      --reconfigure         after capture, re-select the USB configuration to clear state
-                            left by macOS's UAS driver
-      --skip-reset          don't send the Bulk-Only reset at start
+      With one adapter connected, no serial is needed. Otherwise pick it by USB serial, or by
+      USB location (from `list`) when serials are missing or shared.
+      --details             every attribute and statistic, not just the summary
+      --json                machine-readable report on stdout
+      --dump DIR            also save the raw pages to DIR (see `show`)
+      --allow-raid-member   proceed even if the drive is in an AppleRAID set (unmount the
+                            set first; the set may need a replug afterwards)
+      --verbose             trace every USB command and transfer to stderr
+      --timeout SEC         per-transfer timeout (default 60)
+      --transport T         auto (default: UAS if offered, else Bulk-Only), uas or bot
+      --reconfigure         re-select the USB configuration after capture
+      --skip-reset          Bulk-Only only: don't send the reset at start
+
+  usb-smart show DIR [--details | --json]
+      Report from a folder saved with --dump. No root or hardware needed.
+
+exit codes: 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage
 """
 
 // MARK: list
@@ -73,7 +81,10 @@ struct ReadOptions {
     var capture = CaptureOptions()
     var bot = BOTOptions()
     var transport = "auto"
+    var format = OutputFormat.summary
 }
+
+enum OutputFormat { case summary, details, json }
 
 func parseReadOptions(_ args: ArraySlice<String>) -> ReadOptions {
     var o = ReadOptions()
@@ -87,6 +98,8 @@ func parseReadOptions(_ args: ArraySlice<String>) -> ReadOptions {
             guard let loc = Int(digits, radix: 16) else { fail("bad location \(v)") }
             o.location = loc
         case "--allow-raid-member": o.allowRAID = true
+        case "--details": o.format = .details
+        case "--json": o.format = .json
         case "--verbose", "-v": o.verbose = true
         case "--timeout":
             guard let v = it.next(), let t = Double(v), t > 0 else { fail("--timeout needs seconds") }
@@ -102,8 +115,17 @@ func parseReadOptions(_ args: ArraySlice<String>) -> ReadOptions {
             o.serial = a
         }
     }
-    if o.serial.isEmpty == (o.location == nil) {
-        fail("which adapter? Give its USB serial or --location (see `usb-smart list`), not both.\n\(usage)", code: 2)
+    if !o.serial.isEmpty && o.location != nil {
+        fail("give the adapter's USB serial or --location, not both", code: 2)
+    }
+    if o.serial.isEmpty && o.location == nil {
+        // No adapter named: fine if there's exactly one.
+        let all = massStorageAdapters()
+        guard all.count == 1 else {
+            fail(all.isEmpty ? "no USB storage adapters found"
+                 : "\(all.count) adapters connected; name one by serial or --location (see `usb-smart list`)", code: 2)
+        }
+        o.location = Int(all[0].locationID)
     }
     return o
 }
@@ -125,13 +147,6 @@ func safetyCheck(service: io_service_t, allowRAID: Bool) {
     }
 }
 
-func dump(_ dir: String?, _ name: String, _ bytes: [UInt8]) {
-    guard let dir else { return }
-    let url = URL(fileURLWithPath: dir).appendingPathComponent(name)
-    do { try Data(bytes).write(to: url) } catch { FileHandle.standardError.write(Data("  could not save \(url.path): \(error)\n".utf8)) }
-    giveToSudoUser(url.path)
-}
-
 /// Under sudo, hand files we create back to the invoking user instead of leaving them root-owned.
 func giveToSudoUser(_ path: String) {
     guard let u = ProcessInfo.processInfo.environment["SUDO_UID"].flatMap({ uid_t($0) }),
@@ -149,7 +164,6 @@ func cmdRead(_ o: ReadOptions) {
     }
     defer { IOObjectRelease(service) }
     safetyCheck(service: service, allowRAID: o.allowRAID)
-    if let d = o.dumpDir { try? FileManager.default.createDirectory(atPath: d, withIntermediateDirectories: true); giveToSudoUser(d) }
 
     let bot: Transport
     do {
@@ -165,7 +179,7 @@ func cmdRead(_ o: ReadOptions) {
                     do {
                         bot = try UASTransport(adapter: adapter)
                     } catch where hasBOT && !adapter.interrupted {
-                        print("UAS setup failed (\(error)); falling back to Bulk-Only")
+                        status("UAS setup failed (\(error)); falling back to Bulk-Only")
                         bot = try BOTTransport(adapter: adapter, options: o.bot)
                     }
                 } else {
@@ -177,7 +191,6 @@ func cmdRead(_ o: ReadOptions) {
             throw error
         }
     } catch { fail("\(error)") }
-    print("Transport:         \(bot.name)")
 
     // Ctrl-C: the handler only flags and aborts the transfer in flight; this (main)
     // thread notices, releases the adapter, and exits.
@@ -185,117 +198,124 @@ func cmdRead(_ o: ReadOptions) {
     let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
     sigint.setEventHandler { bot.interrupt() }
     sigint.resume()
-    defer { bot.close() }
+
+    if o.format != .json { status("Reading through \(bot.name)...") }
+    let (pages, problems) = collect(bot)
+    bot.close()
+    if bot.interrupted { status("interrupted; adapter released"); exit(130) }
+
+    if let d = o.dumpDir { save(pages, to: d) }
+    finish(DriveReport.build(transport: bot.name, pages: pages, problems: problems), o.format)
+}
+
+/// Read everything the report needs. Failures are recorded, not fatal: a partial report
+/// (say, attributes but no statistics) is still worth showing.
+func collect(_ t: Transport) -> (RawPages, [String]) {
+    var p = RawPages()
+    var problems: [String] = []
 
     func run(_ c: Command, expectCheckCondition: Bool = false) -> CommandResult? {
-        defer {
-            if bot.interrupted {
-                print("\ninterrupted; releasing the adapter")
-                bot.close()
-                exit(130)
-            }
-        }
+        guard !t.interrupted else { return nil }
         do {
-            let r = try bot.execute(c)
-            if r.status != .passed && !expectCheckCondition { print("  \(c.name): device reported failure") }
+            let r = try t.execute(c)
+            if r.status != .passed && !expectCheckCondition { problems.append("\(c.name): the device reported failure") }
             return r
         } catch {
-            if !bot.interrupted { print("  \(c.name): \(error)") }
+            if !t.interrupted { problems.append("\(c.name): \(error)") }
             return nil
         }
     }
-
-    // 0. Does the adapter answer a command with no data phase at all?
-    print("=== Transport")
-    if let r = run(Commands.testUnitReady()) {
-        print("TEST UNIT READY:   status \(r.status)  (any status means the transport works)")
+    func passed(_ c: Command) -> [UInt8]? {
+        guard let r = run(c), r.status == .passed else { return nil }
+        return r.data
     }
 
-    // 1. The bridge chip itself (proves data-in works).
-    print("\n=== USB bridge")
-    if let r = run(Commands.inquiry()), r.status == .passed, let inq = InquiryData(r.data) {
-        print("Bridge:            \(inq.vendor) \(inq.product) rev \(inq.revision)")
-        dump(o.dumpDir, "inquiry.bin", r.data)
+    // TEST UNIT READY first: any answer proves the transport works. A transport error here is
+    // recorded but not fatal; Bulk-Only has already run reset recovery, so later commands may work.
+    _ = run(Commands.testUnitReady(), expectCheckCondition: true)
+    guard !t.interrupted else { return (p, problems) }
+    p.inquiry = passed(Commands.inquiry())
+    guard let idBytes = passed(Commands.identifyDevice()), let id = IdentifyData(idBytes) else {
+        problems.append("IDENTIFY DEVICE failed: this adapter may not support SAT ATA pass-through")
+        return (p, problems)
     }
+    p.identify = idBytes
+    guard id.smartSupported, id.smartEnabled else { return (p, problems) }
 
-    // 2. The drive (proves SAT pass-through works).
-    print("\n=== Drive")
-    guard let idr = run(Commands.identifyDevice()), idr.status == .passed, let id = IdentifyData(idr.data) else {
-        print("IDENTIFY DEVICE failed: this adapter may not support SAT ATA pass-through.")
-        return
-    }
-    dump(o.dumpDir, "identify.bin", idr.data)
-    print("Model:             \(id.model)")
-    print("Serial:            \(id.serial)")
-    print("Firmware:          \(id.firmware)")
-    print("Capacity:          \(id.capacityBytes.formatted()) bytes [\(ByteCountFormatter.string(fromByteCount: Int64(clamping: id.capacityBytes), countStyle: .decimal))]")
-    print("Rotation:          \(id.rotationRate == 1 ? "Solid State Device" : id.rotationRate == 0 ? "not reported" : "\(id.rotationRate) rpm")")
-    print("SMART:             \(id.smartSupported ? "supported" : "NOT supported"), \(id.smartEnabled ? "enabled" : "disabled")")
-    if id.checksumValid == false { print("WARNING: IDENTIFY checksum is wrong; data may be garbled") }
-    guard id.smartSupported, id.smartEnabled else { return }
-
-    // 3. Overall health (SMART RETURN STATUS; the answer comes back in sense data).
-    print("\n=== Health")
-    // With CK_COND set the CSW is usually "failed" on purpose; the registers are in the sense data.
-    // UAS hands the sense data back with the status; Bulk-Only needs a REQUEST SENSE.
+    // SMART RETURN STATUS answers in the ATA registers, inside sense data. CK_COND makes the
+    // status "failed" on purpose. UAS returns sense with the status; Bulk-Only needs REQUEST SENSE.
     if let r = run(Commands.smartReturnStatus(), expectCheckCondition: true) {
-        let senseBytes: [UInt8]? = r.sense.flatMap { $0.isEmpty ? nil : $0 } ?? run(Commands.requestSense())?.data
-        if let senseBytes, let regs = Sense.ataRegisters(senseBytes) {
-            dump(o.dumpDir, "return-status-sense.bin", senseBytes)
-            switch Sense.health(from: regs) {
-            case .passed: print("SMART overall-health self-assessment: PASSED")
-            case .failing: print("SMART overall-health self-assessment: FAILED (a prefailure threshold was exceeded)")
-            case .unknown(let mid, let high): print(String(format: "SMART overall-health: unknown (LBA mid/high = %02x/%02x)", mid, high))
-            }
-        } else {
-            print("SMART overall-health: the adapter didn't return the ATA registers")
+        let sense = r.sense.flatMap { $0.isEmpty ? nil : $0 } ?? passed(Commands.requestSense())
+        if let sense, Sense.ataRegisters(sense) != nil { p.returnStatusSense = sense }
+        else { problems.append("SMART RETURN STATUS: the adapter didn't return the ATA registers") }
+    }
+    p.smartData = passed(Commands.smartReadData())
+    if p.smartData != nil { p.smartThresholds = passed(Commands.smartReadThresholds()) }
+    if id.gplSupported {
+        for page in RawPages.File.statisticsPages {
+            if let b = passed(Commands.readLogExt(log: 0x04, page: UInt16(page))) { p.deviceStatistics[page] = b }
         }
     }
+    return (p, problems)
+}
 
-    // 4. Attributes.
-    print("\n=== SMART attributes")
-    guard let sd = run(Commands.smartReadData()), sd.status == .passed, var smart = SMARTData(sd.data) else {
-        print("SMART READ DATA failed")
-        return
+func save(_ p: RawPages, to dir: String) {
+    try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+    giveToSudoUser(dir)
+    typealias F = RawPages.File
+    // Remove page files from an earlier read so `show` never mixes two reads.
+    for name in [F.inquiry, F.identify, F.returnStatusSense, F.smartData, F.smartThresholds]
+        + (1...7).map({ F.deviceStatistics(page: $0) }) {
+        try? FileManager.default.removeItem(atPath: URL(fileURLWithPath: dir).appendingPathComponent(name).path)
     }
-    dump(o.dumpDir, "smart-data.bin", sd.data)
-    if let th = run(Commands.smartReadThresholds()), th.status == .passed {
-        smart.applyThresholds(th.data)
-        dump(o.dumpDir, "smart-thresholds.bin", th.data)
-    }
-    if !smart.checksumValid { print("WARNING: SMART data checksum is wrong; values may be garbled") }
-    print("ID# ATTRIBUTE_NAME           VALUE WORST THRESH FAIL     RAW_VALUE")
-    for a in smart.attributes {
-        let thresh = a.threshold.map { String(format: "%03d", $0) } ?? "---"
-        let failCol = a.failingNow ? "NOW" : a.failedInPast ? "Past" : "-"
-        print(String(format: "%3d %@ %03d   %03d   %@    %@  %@",
-                     a.id, AttributeNames.name(a.id).padding(toLength: 24, withPad: " ", startingAt: 0),
-                     a.current, a.worst, thresh, failCol.padding(toLength: 6, withPad: " ", startingAt: 0),
-                     rawDisplay(a)))
-    }
-
-    // 5. Device Statistics log (GPL 0x04), if the drive has it.
-    guard id.gplSupported else { return }
-    var stats: [DeviceStatistic] = []
-    for page in [1, 4, 7] {
-        if let r = run(Commands.readLogExt(log: 0x04, page: UInt16(page))), r.status == .passed {
-            dump(o.dumpDir, "devstat-page\(page).bin", r.data)
-            stats += DeviceStatistics.parse(page: page, r.data)
-        }
-    }
-    if !stats.isEmpty {
-        print("\n=== Device statistics")
-        for s in stats { print("\(s.name.padding(toLength: 46, withPad: " ", startingAt: 0)) \(s.value)") }
+    let files: [(String, [UInt8]?)] = [(F.inquiry, p.inquiry), (F.identify, p.identify), (F.returnStatusSense, p.returnStatusSense),
+                                       (F.smartData, p.smartData), (F.smartThresholds, p.smartThresholds)]
+        + p.deviceStatistics.map { (F.deviceStatistics(page: $0.key), $0.value) }
+    for (name, bytes) in files {
+        guard let bytes else { continue }
+        let url = URL(fileURLWithPath: dir).appendingPathComponent(name)
+        do { try Data(bytes).write(to: url); giveToSudoUser(url.path) }
+        catch { status("could not save \(url.path): \(error)") }
     }
 }
 
-/// Raw value display: temperatures show just the current reading like smartctl does.
-func rawDisplay(_ a: SMARTAttribute) -> String {
-    switch a.id {
-    case 190, 194: return "\(a.rawBytes[0])"
-    default: return "\(a.raw)"
+/// Print the report and exit with a code scripts can use.
+func finish(_ r: DriveReport, _ format: OutputFormat) -> Never {
+    switch format {
+    case .summary: print(r.render(.summary), terminator: "")
+    case .details: print(r.render(.details), terminator: "")
+    case .json: print(r.renderJSON())
+    }
+    if format == .summary { status("\nMore: --details for every attribute, --json for scripts.") }
+    switch r.summary.verdict {
+    case "healthy": exit(0)
+    case "watch": exit(3)
+    case "failing": exit(4)
+    default: exit(5)
     }
 }
+
+func cmdShow(_ args: ArraySlice<String>) {
+    var format = OutputFormat.summary
+    var dir: String? = nil
+    for a in args {
+        switch a {
+        case "--details": format = .details
+        case "--json": format = .json
+        default:
+            if a.hasPrefix("-") { fail("unknown option \(a)\n\(usage)", code: 2) }
+            dir = a
+        }
+    }
+    guard let dir else { fail("show needs the folder a --dump wrote\n\(usage)", code: 2) }
+    var isDir: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { fail("no such folder: \(dir)") }
+    let pages = RawPages.load(directory: URL(fileURLWithPath: dir))
+    guard pages.identify != nil || pages.smartData != nil else { fail("\(dir) has no identify.bin or smart-data.bin") }
+    finish(DriveReport.build(transport: nil, pages: pages), format)
+}
+
+func status(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
 
 // MARK: main
 
@@ -304,6 +324,7 @@ let args = CommandLine.arguments
 switch args.dropFirst().first {
 case "list": cmdList()
 case "read": cmdRead(parseReadOptions(args.dropFirst(2)))
+case "show": cmdShow(args.dropFirst(2))
 case "-h", "--help", "help", nil: print(usage)
 default: fail("unknown command \(args[1])\n\(usage)", code: 2)
 }

@@ -1,106 +1,230 @@
 # usb-smart
 
-Read SMART health data from a SATA drive in a USB adapter on macOS, which `smartctl` can't do: Apple's USB storage driver has no ATA pass-through.
+Read SMART health data from a SATA drive in a USB adapter on macOS. `smartctl` can't do this on a Mac, because Apple's USB storage drivers don't pass ATA commands through.
 
-**How it works:**
-1. Captures the USB adapter away from macOS (needs root, no entitlement; see the `IOUSBHostObjectInitOptionsDeviceCapture` header docs).
-2. Switches the adapter to Bulk-Only Transport.
-3. Sends standard SAT ATA PASS-THROUGH(16) commands.
-4. Hands the adapter back. macOS resets it and re-attaches its own drivers.
+```
+$ sudo usb-smart read
+M4-CT256M4SSD2  256 GB SSD
+via Insignia NS-PACS2B25(-C), UAS (USB 3 streams)
 
-**Read-only by construction:**
-- There's no data-out code path.
-- Every command must pass `ReadOnlyPolicy.check`. Only these are allowed: INQUIRY, REQUEST SENSE, TEST UNIT READY, IDENTIFY DEVICE, SMART READ DATA, SMART READ THRESHOLDS, SMART RETURN STATUS and READ LOG EXT.
+Verdict:            HEALTHY
+Drive's own check:  passed
+Life used:          7%  (Device Statistics: 4%, attribute 202: 7%)
+Powered on:         78,570 hours (9.0 years)
+Data written:       17.2 TB
+Data read:          13.2 TB
+Power cycles:       643
+Temperature:        not reported
+
+  [note] 24 flash program/erase failures: blocks the drive retired. Normal in small numbers; worth watching if it climbs.
+```
 
 ## Use
 
 ```sh
 swift build -c release
-.build/release/usb-smart list                       # adapters, USB serials, locations, disks
-sudo .build/release/usb-smart read <USB serial>     # or: --location 0x00200000
-sudo .build/release/usb-smart read <serial> --dump /tmp/m4 --verbose
+.build/release/usb-smart list                    # adapters, USB serials, locations, disks
+sudo .build/release/usb-smart read               # the only adapter connected
+sudo .build/release/usb-smart read <USB serial>  # or --location 0x00200000
+sudo .build/release/usb-smart read --details     # every attribute and statistic
+sudo .build/release/usb-smart read --json        # for scripts
+sudo .build/release/usb-smart read --dump ~/m4   # also save the raw pages
+.build/release/usb-smart show ~/m4               # report from saved pages, no root
 ```
 
-`read` refuses in these cases:
-- Anything on the drive is mounted.
-- The drive is an AppleRAID member, unless you pass `--allow-raid-member`.
-- The serial is ambiguous.
+**Before `read`:** unmount the drive (eject it in Finder). While the tool runs, the drive is gone from macOS. When it finishes, macOS reconnects the drive and mounts it again.
 
-## Layout
+`read` refuses when:
+- anything on the drive is mounted;
+- the drive is in an AppleRAID set, unless you pass `--allow-raid-member`;
+- the serial matches more than one adapter (use `--location`).
 
-- `Sources/USBSmartCore`: pure byte logic. It's unit tested (`swift test`).
-  - Builds CDBs, CBW/CSW and UAS IUs, and enforces the allowlist.
-  - Parses USB descriptors (UAS pipe usage, SuperSpeed streams), INQUIRY, IDENTIFY, SMART, the Device Statistics log and sense data.
-- `Sources/usb-smart`: IOKit and IOUSBHost.
-  - `Registry.swift`: discovery and safety checks.
-  - `CapturedAdapter.swift`: capture, interface setup and release.
-  - `BOTTransport.swift` and `UASTransport.swift`: the two transports.
-  - `main.swift`: the CLI.
-- `capture-test.swift`: the original standalone capture probe.
+**Exit codes:** 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage.
+
+## Why a Mac needs this
+
+On Linux, `smartctl` sends ATA commands through the kernel's SCSI layer, which hands them on to the adapter. On macOS, the USB storage drivers have no pass-through path, so nothing above them can reach the drive. usb-smart steps around those drivers. It borrows the whole USB device for a few seconds and speaks the adapter's protocol itself.
+
+```mermaid
+flowchart TB
+    subgraph normal["Normal macOS stack (no SMART)"]
+        direction TB
+        fs["APFS / HFS+ volume"] --> media["IOMedia (disk9)"]
+        media --> scsi["Apple SCSI disk driver"]
+        scsi --> ms["Apple USB mass-storage driver<br/>(Bulk-Only or UAS)"]
+        ms --> usb1["USB adapter"]
+        smartctl["smartctl"] -. "no ATA pass-through" .-> scsi
+    end
+    subgraph ours["usb-smart (while it runs)"]
+        direction TB
+        tool["usb-smart (root)"] --> cap["IOUSBHostDevice<br/>with deviceCapture"]
+        cap --> usb2["USB adapter"]
+        usb2 --> bridge["USB-to-SATA bridge chip"]
+        bridge -- "SAT: ATA PASS-THROUGH (16)" --> drive[("SATA drive")]
+    end
+```
+
+Capturing needs only root; no entitlement or kernel extension is involved (see the `IOUSBHostObjectInitOptionsDeviceCapture` documentation in `IOUSBHost`).
+
+## What one read does
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as usb-smart
+    participant M as macOS
+    participant A as Adapter (bridge)
+    participant D as Drive
+    U->>M: safety checks (nothing mounted, not RAID)
+    U->>M: capture the USB device
+    M-->>A: detach Apple's drivers
+    U->>A: select UAS or Bulk-Only alternate setting
+    U->>A: TEST UNIT READY
+    U->>A: INQUIRY
+    A-->>U: bridge name
+    U->>A: ATA PASS-THROUGH: IDENTIFY DEVICE
+    A->>D: IDENTIFY
+    D-->>U: model, serial, firmware, capacity
+    U->>A: ATA PASS-THROUGH: SMART RETURN STATUS
+    D-->>U: passed / failing (in the sense data)
+    U->>A: SMART READ DATA + THRESHOLDS
+    U->>A: READ LOG EXT 0x04 (Device Statistics 1, 4, 7)
+    U->>M: release the device
+    M-->>A: reset and re-attach Apple's drivers
+    Note over U: build the report, assess it, print
+```
 
 ## Transports
 
 `--transport auto` (the default) uses UAS when the adapter offers a UAS alternate setting with all four pipes. Otherwise it uses Bulk-Only.
 
-**Bulk-Only** (`BOTTransport.swift`): the 31-byte CBW out, the data in, the 13-byte CSW in.
-- Proven on a Realtek USB3 card reader (`0bda:0306`): TEST UNIT READY and INQUIRY both work.
-- The Insignia adapters accept CBWs but never answer on Bulk-Only once macOS's UAS driver has used them, even after SET_CONFIGURATION. Use UAS for them.
+```mermaid
+flowchart LR
+    start(["captured"]) --> q{"UAS alt setting<br/>with 4 pipes?"}
+    q -- no --> bot["Bulk-Only"]
+    q -- yes --> ss{"SuperSpeed<br/>companion with<br/>MaxStreams > 0?"}
+    ss -- yes --> streams["UAS with USB 3 streams"]
+    ss -- no --> u2["UAS, USB 2 style"]
+    streams -. "setup fails" .-> bot
+    u2 -. "setup fails" .-> bot
+```
+
+**Bulk-Only** (`BOTTransport.swift`): a 31-byte CBW out, the data in, then a 13-byte CSW in.
+- Proven on a Realtek USB3 card reader (`0bda:0306`).
+- The Insignia adapters accept CBWs but never answer over Bulk-Only once macOS's UAS driver has used them. They need UAS.
 
 **UAS** (`UASTransport.swift`): one command at a time.
-- **SuperSpeed:** USB 3 bulk streams, with tag = stream ID (1...16). The status read and data-in read are posted on stream `<tag>` before the Command IU is sent, as Linux does.
-- **USB 2:** no streams. Command IU, then READ READY, then data-in, then the Sense IU (the SeaBIOS flow).
-- **Sense data** arrives in the Sense IU, so no REQUEST SENSE is needed.
-- **Read-only:** the data-out pipe is never opened, and WRITE READY is a protocol error.
-- **Timeouts:** after a timeout the transport refuses further commands, and releasing the device resets it. There's no task-management abort yet.
+- **SuperSpeed:** USB 3 bulk streams, with tag = stream ID. Before sending the Command IU, the tool queues the status read and the data-in read on stream `<tag>`, as Linux does:
 
-**References:**
-- The UAS spec (INCITS 471).
-- Linux `drivers/usb/storage/uas.c`, `uas-detect.h` and `include/linux/usb/uas.h`.
-- SeaBIOS `src/hw/usb-uas.c`.
+  ```mermaid
+  sequenceDiagram
+      participant H as usb-smart
+      participant C as Command pipe
+      participant S as Status pipe (stream tag)
+      participant I as Data-in pipe (stream tag)
+      H->>S: queue read (112 bytes)
+      H->>I: queue read (512 bytes)
+      H->>C: Command IU (tag, CDB)
+      I-->>H: data (IDENTIFY, SMART page, ...)
+      S-->>H: Sense IU (SCSI status + sense data)
+  ```
+- **USB 2:** no streams. The flow is Command IU, then READ READY on the status pipe, then the data-in read, then the Sense IU (as in SeaBIOS).
+- **Sense data** arrives in the Sense IU, so no REQUEST SENSE is needed.
+- **Recovery:** after a timeout, the transport refuses further commands. Releasing the device resets it.
+
+## Read-only by construction
+
+- No transport has a data-out path. UAS never opens its data-out pipe, and a WRITE READY from the device is a protocol error.
+- Every command must pass `ReadOnlyPolicy.check` before it is sent. Allowed: TEST UNIT READY, INQUIRY, REQUEST SENSE, and ATA PASS-THROUGH (16) carrying IDENTIFY DEVICE, SMART READ DATA, SMART READ THRESHOLDS, SMART RETURN STATUS or READ LOG EXT, with data-in or no data.
+- The tests check that writes, SECURITY ERASE, SMART self-test starts, PIO-out and malformed CDBs are refused.
+
+## The report
+
+The verdict comes from the drive's own check, the attribute thresholds, and a few attributes whose meaning is the same across vendors.
+
+```mermaid
+flowchart TD
+    a{"Drive's own check<br/>says failing?"} -- yes --> F["FAILING"]
+    a -- no --> g{"IDENTIFY or SMART page<br/>failed its checksum?"}
+    g -- yes --> X["UNKNOWN"]
+    g -- no --> p{"A pre-failure attribute<br/>at its threshold now?"}
+    p -- yes --> F
+    p -- no --> b{"Reallocated / pending / uncorrectable > 0,<br/>pre-failure threshold hit in the past,<br/>age attribute at threshold now,<br/>or ≥ 100% life used?"}
+    b -- yes --> W["WATCH"]
+    b -- no --> c{"Clear self-check, or attributes<br/>with their thresholds?"}
+    c -- yes --> H["HEALTHY"]
+    c -- no --> X
+```
+
+- **Notes** don't change the verdict. They cover:
+  - CRC errors (usually a cable or adapter problem);
+  - SSD program/erase failures;
+  - ≥ 80% life used;
+  - temperature attributes past their limit (the drive ran hot, which isn't a failure);
+  - age attributes that once hit their threshold.
+- **Life used** is the larger of the standard Device Statistics value and, on Crucial/Micron SSDs only, attribute 202.
+- **Data written and read** come only from Device Statistics. Vendor attributes (241/242) use units that vary by model.
+- **Attribute names are generic.** Some vendors reuse IDs with other meanings. `--details` shows every raw value.
+
+## Code layout
+
+```mermaid
+flowchart TB
+    subgraph cli["usb-smart (executable: IOKit, IOUSBHost)"]
+        main["main.swift<br/>CLI: list, read, show"]
+        reg["Registry.swift<br/>find adapters, disks, safety"]
+        cap["CapturedAdapter.swift<br/>capture, interface, release"]
+        botT["BOTTransport.swift"]
+        uasT["UASTransport.swift"]
+    end
+    subgraph core["USBSmartCore (pure Swift, unit tested)"]
+        cmds["Commands.swift<br/>CDBs + ReadOnlyPolicy"]
+        botC["BOT.swift<br/>CBW / CSW"]
+        uasC["UAS.swift<br/>IUs"]
+        desc["Descriptors.swift<br/>endpoints, pipes, streams"]
+        pars["Parsers.swift<br/>INQUIRY, IDENTIFY, SMART,<br/>statistics, sense"]
+        rep["Report.swift<br/>report, assessment, rendering"]
+        names["AttributeNames.swift"]
+    end
+    main --> reg & cap & rep
+    cap --> desc
+    botT --> cap & botC & cmds
+    uasT --> cap & uasC & cmds
+    main --> botT & uasT
+    rep --> pars & names
+```
+
+- `USBSmartCore` never touches hardware. Everything in it is tested with `swift test`, including fixtures read from real drives (`Tests/USBSmartCoreTests/Fixtures`).
+- `usb-smart show DIR` renders a report from a `--dump` folder. Use it to work on the report without root or hardware.
+
+## Hardware results
+
+| Date | Adapter | Drive | Transport | Result |
+|---|---|---|---|---|
+| 2026-12-22 | Insignia NS-PACS2B25(-C) `6655:a578` | Crucial m4 256 GB | UAS, USB 3 streams | Everything read; matches `smartctl` on Linux |
+| 2026-12-22 | Insignia NS-PACS2B25(-C) `6655:a578` | Transcend SSD220S 480 GB | UAS, USB 3 streams | Everything read; matches `smartctl` on Linux |
+| 2026-12-21 | Realtek card reader `0bda:0306` | (no SATA) | Bulk-Only | TEST UNIT READY and INQUIRY work |
+| 2026-12-21 | Insignia, as above | Crucial m4 | Bulk-Only | No answers; the adapter needs UAS once macOS has used it |
+
+Not yet tested: other bridge chips (ASMedia, JMicron, VIA, Realtek SATA), the USB 2 UAS path (adapter behind a USB 2 hub), and spinning drives.
 
 ## Prior art
 
 [USBSmart](https://github.com/JoeMatt/usbsmart) takes a different route. It's a DriverKit extension that replaces Apple's SCSI disk driver for listed USB IDs and sends ATA PASS-THROUGH through Apple's `UserSendCDB`.
 - **What it's good at:** the disk stays mounted, no root is needed, and it works through Apple's own UAS driver (verified on one Seagate UAS bridge).
-- **What it costs:** installing and approving a system extension, and the driver matches exact USB IDs, so `6655:a578` would need adding to its `bridges.json` and a rebuild, or a request to its maintainer.
+- **What it costs:** installing and approving a system extension. Its driver also matches exact USB IDs, so a new adapter needs a catalog entry and a rebuild.
 
-This project needs only `sudo` and nothing installed, at the price of briefly taking the adapter away from macOS. No user-space UAS implementation for macOS turned up as of 2026-12-22.
+usb-smart needs only `sudo` and nothing installed. The price is that the drive is briefly taken away from macOS.
 
-## Hardware results
-
-- **2026-12-22, Crucial m4 behind an Insignia NS-PACS2B25(-C), UAS with USB 3 streams.** Every step worked on the first run.
-  - TEST UNIT READY, INQUIRY and IDENTIFY all worked, and the health check returned PASSED.
-  - All 23 attributes and Device Statistics pages 1, 4 and 7 match the Pi's `smartctl` output.
-  - The raw pages are kept as test fixtures (`Tests/USBSmartCoreTests/Fixtures/crucial-m4`).
-- **2026-12-22, Transcend SSD220S through the other Insignia adapter.** It also matched the Pi, with all 29 attributes read. Its fixtures are in `Fixtures/transcend-ssd220s`.
-
-## Hardware test plan
-
-**Hardware:**
-- Insignia NS-PACS2B25(-C) (`6655:a578`). Serial `ADAPTERSERIAL001` = Crucial m4, `ADAPTERSERIAL002` = Transcend SSD220S.
-- Both drives are members of the "Jam Pool" AppleRAID span.
-- The Pi's `smartctl` reference output is in `~/drive-inventory/smart-*.txt`.
-
-**Steps:**
-1. Run `diskutil unmount "/Volumes/Jam Pool"`. The set may stay assembled; that's OK, because the volume is unmounted. Afterwards the m4 may be marked Failed, and replugging both adapters fixes it.
-2. Run:
-   ```sh
-   sudo .build/release/usb-smart read ADAPTERSERIAL001 --allow-raid-member --verbose --timeout 10 --dump <dir>
-   ```
-   The verbose output starts with the raw configuration descriptor and the parsed endpoints and streams.
-3. Compare against `smart-crucial-m4-2026-12-21.txt`: model `M4-CT256M4SSD2`, firmware `0309`, Power_On_Hours about 78.5k, attribute 202 = 7.
-4. Repeat for the Transcend.
-5. Replug both adapters if Jam Pool is offline, then run `diskutil verifyVolume`.
-
-**Milestone ladder:**
-1. TEST UNIT READY gets a Sense IU back. This proves the UAS plumbing and streams work.
-2. INQUIRY returns "Insignia NS-PACS2B25(-C)".
-3. IDENTIFY returns the model string. This proves SAT works.
-4. Attributes and device statistics match the Pi.
+**References:**
+- UAS: the INCITS 471 spec; Linux `drivers/usb/storage/uas.c`, `uas-detect.h` and `include/linux/usb/uas.h`; SeaBIOS `src/hw/usb-uas.c`.
+- SAT and ATA: T10 SAT-3 (ATA PASS-THROUGH) and T13 ACS-3 (IDENTIFY, SMART, Device Statistics).
 
 ## Known gaps
 
-- Attribute names are generic. Vendors reuse IDs (for example, the Transcend's 241/242 units). A later version could load smartctl's `drivedb.h`.
-- No self-test log yet, and no way to start self-tests. Starting one is deliberately disallowed for now.
-- Standard SAT only. Pre-SAT bridges (old JMicron, Cypress, etc.) report "may not support SAT".
-- UAS has no task-management recovery. A timeout ends the session.
+- No per-model attribute names. A later version could load smartctl's `drivedb.h`.
+- No self-test log, and no way to start a self-test (deliberately disallowed for now).
+- Standard SAT only. Bridges that need vendor commands, or only support ATA PASS-THROUGH (12), report that IDENTIFY failed.
+- No UAS task-management recovery. A timeout ends the session.
+- RAID members: capturing one member can leave an AppleRAID set offline until the drives are replugged.
+- Before publishing: blank out the drive serial numbers in the test fixtures, and pick a name that isn't confused with USBSmart.
