@@ -59,8 +59,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **A Realtek USB3 card reader** (`0bda:0306`) is the Bulk-Only control.
 - **Reference `smartctl` output** from Linux is in `~/drive-inventory/smart-*.txt`.
 
-## Before publishing
+## Publishing
 
-- Blank out the drive serials in `Tests/MacSmartCoreTests/Fixtures/*/identify.bin` and update the tests.
-- Remove the test-rig section above.
-- Choose a license.
+- **The repo is public** (github.com/Freddicus/mac-usb-smart): SHA-256 object format, MIT license, copyright Freddicus Game Studios, LLC. Commits are GPG-signed; anything that rewrites history must re-sign (`--gpg-sign`).
+- **No real serials, WWNs or volume UUIDs in commits.** Before committing a fixture from a real drive, replace its serial and WWN (IDENTIFY words 10-19 and 108-111) and recompute the checksum (byte 511). The current fixtures use `FAKE-SERIAL-M4-00001` and `FAKE-SERIAL-TS-00002`.

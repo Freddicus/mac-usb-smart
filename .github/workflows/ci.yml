@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test (${{ matrix.drivedb }} smartmontools)
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        drivedb: [with, without]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install smartmontools
+        if: matrix.drivedb == 'with'
+        run: brew install smartmontools
+
+      - name: Make sure smartmontools is absent
+        if: matrix.drivedb == 'without'
+        run: |
+          if [ -e "$(brew --prefix)/share/smartmontools/drivedb.h" ]; then
+            brew uninstall --ignore-dependencies smartmontools
+          fi
+
+      - name: Build
+        run: swift build -c release
+
+      - name: Test
+        run: swift test
+
+      - name: Smoke test
+        run: |
+          set -o pipefail
+          .build/release/macsmart --version
+          out=$(.build/release/macsmart show Tests/MacSmartCoreTests/Fixtures/crucial-m4 --details)
+          echo "$out"
+          if [ "${{ matrix.drivedb }}" = with ]; then expect="Names: smartmontools drivedb"; else expect="Names: generic"; fi
+          echo "$out" | grep -q "$expect" || { echo "expected '$expect'"; exit 1; }
+          echo "$out" | grep -q "Verdict: *HEALTHY" || { echo "expected HEALTHY"; exit 1; }
+
+  universal:
+    name: Universal binary
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build for Apple silicon and Intel
+        run: swift build -c release --arch arm64 --arch x86_64
+      - name: Check architectures
+        run: |
+          bin="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/macsmart"
+          lipo -archs "$bin"
+          lipo "$bin" -verify_arch arm64 x86_64

@@ -249,4 +249,18 @@ macsmart needs only `sudo` and nothing installed. The price is that the drive is
 - Standard SAT only. Bridges that need vendor commands, or only support ATA PASS-THROUGH (12), report that IDENTIFY failed.
 - No UAS task-management recovery. A timeout ends the session.
 - AppleRAID sets: holding every member brings the set back without a replug (verified on a two-drive span). If a member is on something other than a USB adapter, `read` refuses.
-- Before publishing: blank out the drive serial numbers in the test fixtures.
+
+## Roadmap
+
+Ideas, roughly in order. Nothing here writes to a drive; read-only stays a hard rule.
+
+- **Homebrew tap** (`brew install freddicus/tap/macsmart`), with smartmontools as a recommended dependency.
+- **Self-test log and error log.** Both are read-only log pages, so they fit the rules. Starting a self-test stays out.
+- **More bridges.** ASMedia, JMicron and Realtek SATA bridges, and the USB 2 (Bulk-Only) path, need testing on real hardware. Results go in the table above.
+- **NVMe in USB enclosures.** Realtek RTL9210 and JMicron JMS583 bridges pass NVMe health data through vendor commands. It's a bigger piece of work.
+- **Watching.** A `launchd` job that checks drives on a schedule and notifies when a verdict gets worse.
+- **A Mac app** for people who don't use the terminal. It would need a small privileged helper to do the capture.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Copyright Freddicus Game Studios, LLC.

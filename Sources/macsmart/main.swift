@@ -118,6 +118,8 @@ usage:
   macsmart show DIR [--details | --json] [--drivedb FILE | --no-drivedb]
       Report from a folder saved with --dump. No root or hardware needed.
 
+  macsmart --version
+
 exit codes: 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage
 """
 
@@ -538,5 +540,6 @@ case "list": cmdList()
 case "read": cmdRead(parseReadOptions(args.dropFirst(2)))
 case "show": cmdShow(args.dropFirst(2))
 case "-h", "--help", "help", nil: print(usage)
+case "-V", "--version", "version": print("macsmart \(macsmartVersion)")
 default: fail("unknown command \(args[1])\n\(usage)", code: 2)
 }
