@@ -98,8 +98,10 @@ public struct SelfTestLog: Equatable, Sendable {
             let slot = (newest - 1 - back + count) % count
             let e = Array(b[(first + slot * size)..<(first + (slot + 1) * size)])
             guard e.contains(where: { $0 != 0 }) else { continue }
-            let lba = (0..<lbaBytes).reduce(UInt64(0)) { $0 | UInt64(e[5 + $1]) << (8 * UInt64($1)) }
-            tests.append(SelfTest(typeCode: e[0], status: e[1], hours: UInt16(e[2]) | UInt16(e[3]) << 8, lba: lba))
+            var lba: UInt64 = 0
+            for byte in e[5..<(5 + lbaBytes)].reversed() { lba = lba << 8 | UInt64(byte) }
+            let hours = UInt16(e[2]) | UInt16(e[3]) << 8
+            tests.append(SelfTest(typeCode: e[0], status: e[1], hours: hours, lba: lba))
             slots.append(slot)
         }
         self.tests = tests

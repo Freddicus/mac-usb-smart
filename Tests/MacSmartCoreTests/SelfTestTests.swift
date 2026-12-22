@@ -136,8 +136,13 @@ func report(_ log: [UInt8]?, status: UInt8 = 0) -> DriveReport {
 
 @Test func namesEveryResult() {
     let results = (0...15).map { SelfTest(typeCode: 1, status: UInt8($0) << 4, hours: 0, lba: 0).result }
-    #expect(results == ["passed", "aborted", "interrupted"] + Array(repeating: "failed", count: 6)
-            + Array(repeating: "unknown", count: 6) + ["running"])
+    let failed = [String](repeating: "failed", count: 6), unknown = [String](repeating: "unknown", count: 6)
+    // In one expression, this is too much for Xcode 16.4's compiler.
+    var expected: [String] = ["passed", "aborted", "interrupted"]
+    expected += failed
+    expected += unknown
+    expected.append("running")
+    #expect(results == expected)
     #expect(SelfTest(typeCode: 0xFF, status: 0, hours: 0, lba: 0).type == "vendor-specific")
 }
 

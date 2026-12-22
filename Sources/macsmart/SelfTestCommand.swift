@@ -111,8 +111,15 @@ private func runSelfTest(_ kind: SelfTestKind, on transport: Transport, before: 
 
     var monitor = SelfTestMonitor(kind: kind, logsBefore: logsBefore, statusBefore: before.selfTestStatus)
     // Generous, and no limit at all for an extended test without an estimate: it may need days.
-    let limit = (minutes ?? (kind == .short ? 2 : nil)).map { max(Double($0) * 60 * 3, Double($0) * 60 + 600) } ?? .infinity
-    let interval: TimeInterval = (minutes ?? (kind == .short ? 2 : 60)) <= 5 ? 5 : 30
+    // Kept in small typed steps: as one expression, this is too much for Xcode 16.4's compiler.
+    let assumed: Int? = kind == .short ? 2 : nil
+    let expected: Int? = minutes ?? assumed
+    var limit: TimeInterval = .infinity
+    if let expected {
+        let seconds = TimeInterval(expected * 60)
+        limit = max(seconds * 3, seconds + 600)
+    }
+    let interval: TimeInterval = (expected ?? 60) <= 5 ? 5 : 30
     // SSDs can be quick. Without a log, the test has to be caught running, so look often at first.
     let firstLooks: TimeInterval = hasLog ? 2 : 0.3
     var wait = firstLooks

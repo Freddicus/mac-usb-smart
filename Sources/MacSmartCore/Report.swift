@@ -444,12 +444,13 @@ extension DriveReport {
             add("note", "\(n) USB/SATA link error\(n == 1 ? "" : "s") (CRC). Usually a cable or adapter problem, not the drive.", 199)
         }
         if ssd {
-            let fails = [171, 172, 181, 182].compactMap { id in r.attribute(id, meaning: ["Fail"]).flatMap { a in
-                    r.attributeNames.source == "drivedb" && !a.name.contains("Fail") ? nil : Optional(DriveReport.count(a))
-                }.flatMap { $0 > 0 ? (id, $0) : nil } }
-                .filter { $0.1 < 1_000_000 }   // larger raw values are vendor-packed, not counts
-            if let (id, n) = fails.first {
+            for id in [171, 172, 181, 182] {
+                guard let a = r.attribute(id, meaning: ["Fail"]) else { continue }
+                if r.attributeNames.source == "drivedb" && !a.name.contains("Fail") { continue }
+                let n = DriveReport.count(a)
+                guard n > 0, n < 1_000_000 else { continue }   // larger raw values are vendor-packed, not counts
                 add("note", "\(n) flash program/erase failure\(n == 1 ? "" : "s"): blocks the drive retired. Normal in small numbers; worth watching if it climbs.", id)
+                break
             }
         }
         if let life = s.lifeUsedPercent {
