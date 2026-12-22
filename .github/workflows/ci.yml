@@ -13,13 +13,10 @@ permissions:
 # so each job checks out by hand.
 
 jobs:
+  # One job covers both smartmontools modes, because GitHub's macOS runners are scarce.
   test:
-    name: Test (${{ matrix.drivedb }} smartmontools)
+    name: Test (without, then with smartmontools)
     runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        drivedb: [with, without]
     steps:
       - name: Check out (SHA-256 repository)
         run: |
@@ -29,32 +26,44 @@ jobs:
           git checkout -q FETCH_HEAD
           git log -1 --format='%H %s'
 
-      - name: Install smartmontools
-        if: matrix.drivedb == 'with'
-        run: brew install smartmontools
-
       - name: Make sure smartmontools is absent
-        if: matrix.drivedb == 'without'
         run: |
-          if [ -e "$(brew --prefix)/share/smartmontools/drivedb.h" ]; then
-            brew uninstall --ignore-dependencies smartmontools
-          fi
+          db="$(brew --prefix)/share/smartmontools/drivedb.h"
+          if [ -e "$db" ]; then brew uninstall --ignore-dependencies smartmontools; fi
+          test ! -e "$db"
 
       - name: Build
         run: swift build -c release
 
-      - name: Test
+      - name: Test without smartmontools
         run: swift test
 
-      - name: Smoke test
-        run: |
-          set -o pipefail
+      - name: Smoke test without smartmontools
+        run: &smoke |
           .build/release/macsmart --version
           out=$(.build/release/macsmart show Tests/MacSmartCoreTests/Fixtures/crucial-m4 --details)
           echo "$out"
-          if [ "${{ matrix.drivedb }}" = with ]; then expect="Names: smartmontools drivedb"; else expect="Names: generic"; fi
-          echo "$out" | grep -q "$expect" || { echo "expected '$expect'"; exit 1; }
-          echo "$out" | grep -q "Verdict: *HEALTHY" || { echo "expected HEALTHY"; exit 1; }
+          grep -q "$EXPECT" <<< "$out" || { echo "expected '$EXPECT'"; exit 1; }
+          grep -q "Verdict: *HEALTHY" <<< "$out" || { echo "expected HEALTHY"; exit 1; }
+        env:
+          EXPECT: "Names: generic"
+
+      # Run the second half even if the first failed, so one run reports on both modes.
+      - name: Install smartmontools
+        if: ${{ !cancelled() }}
+        run: |
+          brew install smartmontools
+          test -e "$(brew --prefix)/share/smartmontools/drivedb.h"
+
+      - name: Test with smartmontools
+        if: ${{ !cancelled() }}
+        run: swift test
+
+      - name: Smoke test with smartmontools
+        if: ${{ !cancelled() }}
+        run: *smoke
+        env:
+          EXPECT: "Names: smartmontools drivedb"
 
   universal:
     name: Universal binary
