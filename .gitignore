@@ -4,3 +4,4 @@ capture-test
 *.bin
 !Tests/MacSmartCoreTests/Fixtures/**/*.bin
 .DS_Store
+.vscode/
