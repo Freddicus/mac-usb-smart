@@ -63,3 +63,15 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 
 - **The repo is public** (github.com/Freddicus/mac-usb-smart): SHA-256 object format, MIT license, copyright Freddicus Game Studios, LLC. Commits are GPG-signed; anything that rewrites history must re-sign (`--gpg-sign`).
 - **No real serials, WWNs or volume UUIDs in commits.** Before committing a fixture from a real drive, replace its serial and WWN (IDENTIFY words 10-19 and 108-111) and recompute the checksum (byte 511). The current fixtures use `FAKE-SERIAL-M4-00001` and `FAKE-SERIAL-TS-00002`.
+
+## Releasing
+
+- **Versions follow semver.** The public interface is the CLI flags, the exit codes and the JSON layout (`schemaVersion`). Breaking any of them means a major bump.
+- **`swift Scripts/release.swift X.Y.Z --dry-run`** runs everything except tagging, pushing and publishing. Its artifacts go to `.build/release-artifacts/`. Without `--dry-run` it makes the release:
+  - tests, then a universal build (arm64 + x86_64);
+  - signs with the Developer ID that expires last, with a secure timestamp and the hardened runtime;
+  - notarizes;
+  - commits the version bump, makes a GPG-signed tag, pushes, and publishes the GitHub release.
+- **Signing happens on the maintainer's Mac, by design.** The Freddicus Game Studios Developer ID key stays in the keychain and is never put in GitHub secrets. CI only builds and tests.
+- **Notarization uses the keychain profile `fgs-notary`** (`xcrun notarytool store-credentials`). Claude can't create it; it needs the maintainer's Apple ID and an app-specific password.
+- **A release is outward-facing:** it publishes a signed binary under Freddicus Game Studios' name. Run the real thing only when the user asks; dry runs are fine anytime.

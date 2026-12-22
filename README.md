@@ -19,18 +19,32 @@ Temperature:        not reported
   [note] 24 flash program/erase failures: blocks the drive retired. Normal in small numbers; worth watching if it climbs.
 ```
 
+## Install
+
+Download the latest release from the [Releases page](https://github.com/Freddicus/mac-usb-smart/releases). It's a universal binary for Apple silicon and Intel Macs, needs macOS 15 or later, and is signed and notarized. The release notes have copy-and-paste install steps.
+
+Optional: `brew install smartmontools` for drive-specific attribute names (see [Attribute names](#attribute-names-optional-smartmontools)).
+
+To build it yourself instead, you need Xcode 16 or later:
+
+```sh
+git clone https://github.com/Freddicus/mac-usb-smart.git
+cd mac-usb-smart
+swift build -c release          # the binary is .build/release/macsmart
+```
+
 ## Use
 
 ```sh
-swift build -c release
-.build/release/macsmart list                    # adapters, USB serials, locations, disks
-sudo .build/release/macsmart read               # the only adapter connected
-sudo .build/release/macsmart read <USB serial>  # or --location 0x00200000
-sudo .build/release/macsmart read --details     # every attribute and statistic
-sudo .build/release/macsmart read --json        # for scripts
-sudo .build/release/macsmart read --dump ~/m4   # also save the raw pages
-.build/release/macsmart show ~/m4               # report from saved pages, no root
+macsmart list                    # adapters, USB serials, locations, disks
+sudo macsmart read               # the only adapter connected
+sudo macsmart read <USB serial>  # or --location 0x00200000
+sudo macsmart read --details     # every attribute and statistic
+sudo macsmart read --json        # for scripts
+sudo macsmart read --dump ~/m4   # also save the raw pages
+macsmart show ~/m4               # report from saved pages, no root
 ```
+
 
 **What happens to your volumes:** `read` unmounts the drive's volumes first, the same polite unmount Finder's Eject does. While the tool runs, the drive is gone from macOS. Afterwards, the tool waits for the volumes to come back and mounts any that macOS didn't. Use `--no-unmount` to refuse instead. Ctrl-C, or closing the terminal, at any point still puts the volumes back.
 
