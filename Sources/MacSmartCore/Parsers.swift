@@ -123,7 +123,12 @@ public struct SMARTData: Equatable, Sendable {
     /// nil if the checksum byte doesn't make the sector sum to zero.
     public let checksumValid: Bool
     public let offlineCollectionStatus: UInt8
+    /// How the last self-test ended, or how far the current one is (see SelfTest.swift).
     public let selfTestStatus: UInt8
+    public let selfTestsSupported: Bool
+    let shortTestMinutes: UInt8
+    let extendedTestMinutes: UInt8
+    let extendedTestMinutesWide: UInt16
 
     public init?(_ b: [UInt8]) {
         guard b.count == 512 else { return nil }
@@ -143,6 +148,10 @@ public struct SMARTData: Equatable, Sendable {
         checksumValid = b.reduce(UInt8(0)) { $0 &+ $1 } == 0
         offlineCollectionStatus = b[362]
         selfTestStatus = b[363]
+        selfTestsSupported = b[367] & 0x10 != 0
+        shortTestMinutes = b[372]
+        extendedTestMinutes = b[373]
+        extendedTestMinutesWide = UInt16(b[375]) | UInt16(b[376]) << 8
     }
 
     /// Merge a SMART READ THRESHOLDS sector (same 12-byte layout: id, threshold, reserved).

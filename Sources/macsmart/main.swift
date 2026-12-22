@@ -4,10 +4,13 @@
 //   macsmart list
 //   sudo macsmart read [<USB serial> | --location 0xLOCATION] [--details | --json] [--dump DIR]
 //
+//   sudo macsmart selftest [<USB serial> | --location 0xLOCATION] [--extended]
+//
 //   macsmart show <dump folder>
 //
-// Read-only: only TEST UNIT READY, INQUIRY, REQUEST SENSE, IDENTIFY DEVICE,
-// SMART READ DATA/THRESHOLDS/RETURN STATUS and READ LOG EXT are ever sent.
+// Read-only: only TEST UNIT READY, INQUIRY, REQUEST SENSE, IDENTIFY DEVICE, SMART READ
+// DATA/THRESHOLDS/LOG/RETURN STATUS and READ LOG EXT are ever sent. `selftest` can also
+// start a short or extended self-test, and stop it.
 
 import Foundation
 import IOKit
@@ -54,9 +57,22 @@ final class Cancellation: @unchecked Sendable {
     private let lock = NSLock()
     private var _cancelled = false
     private var interrupters: [() -> Void] = []
+    private var held = false
     var cancelled: Bool { lock.withLock { _cancelled } }
     func cancel() {
-        let fs: [() -> Void] = lock.withLock { _cancelled = true; return interrupters }
+        let fs: [() -> Void] = lock.withLock {
+            // While held, only a second signal cuts transfers off.
+            let wait = held && !_cancelled
+            _cancelled = true
+            return wait ? [] : interrupters
+        }
+        for f in fs { f() }
+    }
+    /// Until `resume`, a signal only sets the flag, so the main thread can still use the adapter
+    /// to stop a self-test.
+    func hold() { lock.withLock { held = true } }
+    func resume() {
+        let fs: [() -> Void] = lock.withLock { held = false; return _cancelled ? interrupters : [] }
         for f in fs { f() }
     }
     /// Register something to interrupt (abort its transfers) when a signal arrives.
@@ -115,6 +131,11 @@ usage:
       --reconfigure         re-select the USB configuration after capture
       --skip-reset          Bulk-Only only: don't send the reset at start
 
+  sudo macsmart selftest [<USB serial> | --location 0xLOCATION] [--extended] [options]
+      Have the drive test itself, then report as `read` does. The short test takes a minute or
+      two; the extended test reads the whole drive, which takes hours on a large hard drive.
+      The volumes stay unmounted until it ends. Ctrl-C stops the test. Takes the same options as `read`.
+
   macsmart show DIR [--details | --json] [--drivedb FILE | --no-drivedb]
       Report from a folder saved with --dump. No root or hardware needed.
 
@@ -162,15 +183,18 @@ struct ReadOptions {
     var format = OutputFormat.summary
     var unmount = true
     var driveDB = DriveDBChoice.automatic
+    /// `selftest` only.
+    var extended = false
 }
 
 enum OutputFormat { case summary, details, json }
 
-func parseReadOptions(_ args: ArraySlice<String>) -> ReadOptions {
+func parseReadOptions(_ args: ArraySlice<String>, selfTest: Bool = false) -> ReadOptions {
     var o = ReadOptions()
     var it = args.makeIterator()
     while let a = it.next() {
         switch a {
+        case "--extended" where selfTest: o.extended = true
         case "--dump": guard let d = it.next() else { fail("--dump needs a directory") }; o.dumpDir = d
         case "--location":
             guard let v = it.next() else { fail("--location needs a value like 0x00200000") }
@@ -344,9 +368,10 @@ func giveToSudoUser(_ path: String) {
     _ = lchown(path, u, g)
 }
 
-func cmdRead(_ o: ReadOptions) {
-    // Check everything that can be wrong with the request before touching the drive.
-    let names = DriveDBLoader.load(o.driveDB)
+/// Find the drive's adapter, unmount its volumes, capture it and open a transport. Also returns a
+/// problem to report if the adapter has more drives. Exits, with everything put back, on failure.
+/// Check anything else that can be wrong with the request before calling this.
+func openDrive(_ o: ReadOptions) -> (transport: Transport, unreadDrives: String?) {
     let service: io_service_t
     switch findUSBDevice(serial: o.serial.isEmpty ? nil : o.serial, location: o.location) {
     case .none: fail("no USB device matches (see `macsmart list`)")
@@ -397,7 +422,12 @@ func cmdRead(_ o: ReadOptions) {
     } catch { fail("\(error)") }
 
     holdSiblings(siblings, alongside: bot)
+    return (bot, unreadDrives)
+}
 
+func cmdRead(_ o: ReadOptions) {
+    let names = DriveDBLoader.load(o.driveDB)
+    let (bot, unreadDrives) = openDrive(o)
     if o.format != .json { status("Reading through \(bot.name)...") }
     var (pages, problems) = collect(bot)
     if let unreadDrives { problems.append(unreadDrives) }
@@ -469,6 +499,13 @@ func collect(_ t: Transport) -> (RawPages, [String]) {
             if let b = passed(Commands.readLogExt(log: 0x04, page: UInt16(page))) { p.deviceStatistics[page] = b }
         }
     }
+    // Last, so an adapter that chokes on it has already answered everything else.
+    if p.smartData.flatMap(SMARTData.init)?.selfTestsSupported == true {
+        p.selfTestLog = passed(Commands.smartReadSelfTestLog())
+        if id.gplSupported && SelfTestLogs(p).needsExtended {
+            p.selfTestLogExtended = passed(Commands.readLogExt(log: 0x07, page: 0))
+        }
+    }
     return (p, problems)
 }
 
@@ -538,6 +575,7 @@ let args = CommandLine.arguments
 switch args.dropFirst().first {
 case "list": cmdList()
 case "read": cmdRead(parseReadOptions(args.dropFirst(2)))
+case "selftest": cmdSelfTest(parseReadOptions(args.dropFirst(2), selfTest: true))
 case "show": cmdShow(args.dropFirst(2))
 case "-h", "--help", "help", nil: print(usage)
 case "-V", "--version", "version": print("macsmart \(macsmartVersion)")

@@ -22,6 +22,12 @@ final class BOTTransport: Transport {
     private let bulkOut: IOUSBHostPipe
     private var tag: UInt32 = 0x5553_0001
 
+    var allowSelfTests = false
+    var usable: Bool { !interrupted }
+    var timeout: TimeInterval {
+        get { adapter.timeout }
+        set { adapter.timeout = newValue }
+    }
     var interrupted: Bool { adapter.interrupted }
 
     init(adapter: CapturedAdapter, options: BOTOptions) throws {
@@ -42,7 +48,7 @@ final class BOTTransport: Transport {
 
     /// Run one command: CBW out, optional data in, CSW in.
     func execute(_ command: Command) throws -> CommandResult {
-        do { try ReadOnlyPolicy.check(command) } catch let v as ReadOnlyPolicy.Violation { throw TransportError.policy(v) }
+        do { try ReadOnlyPolicy.check(command, selfTests: allowSelfTests) } catch let v as ReadOnlyPolicy.Violation { throw TransportError.policy(v) }
         guard !interrupted else { throw TransportError.interrupted }
 
         tag &+= 1

@@ -54,6 +54,12 @@ final class UASTransport: Transport {
     private var streams: [String: IOUSBHostStream] = [:]
     private var wedged = false
 
+    var allowSelfTests = false
+    var usable: Bool { !wedged && !interrupted }
+    var timeout: TimeInterval {
+        get { adapter.timeout }
+        set { adapter.timeout = newValue }
+    }
     var interrupted: Bool { adapter.interrupted }
 
     init(adapter: CapturedAdapter) throws {
@@ -100,7 +106,7 @@ final class UASTransport: Transport {
     func close() { adapter.close() }
 
     func execute(_ command: Command) throws -> CommandResult {
-        do { try ReadOnlyPolicy.check(command) } catch let v as ReadOnlyPolicy.Violation { throw TransportError.policy(v) }
+        do { try ReadOnlyPolicy.check(command, selfTests: allowSelfTests) } catch let v as ReadOnlyPolicy.Violation { throw TransportError.policy(v) }
         guard !interrupted else { throw TransportError.interrupted }
         guard !wedged else { throw TransportError.wedged }
 

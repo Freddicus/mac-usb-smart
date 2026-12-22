@@ -18,7 +18,8 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 ## Rules
 
 - **Read-only, always.** The tool exists to inspect drives that may hold the only copy of someone's data.
-  - Never add a data-out path, or a command that writes, erases, changes settings or starts self-tests, without the user explicitly asking.
+  - Never add a data-out path, or a command that writes, erases or changes settings, without the user explicitly asking.
+  - The one exception is `selftest`, which the user asked for on 2026-12-22. It may start a short or extended self-test and stop it. Those three commands need `allowSelfTests` on the transport, which only `SelfTestCommand.swift` sets. `read` must never start a test. Don't add captive, selective, conveyance or vendor tests.
   - Every CDB goes through `ReadOnlyPolicy.check` (`Sources/MacSmartCore/Commands.swift`). A new command needs a policy entry and a refusal test for its dangerous neighbours.
   - UAS never opens the data-out pipe.
 - **Swift only** for anything that stays in the repo. No Python, not even for scripts. Throwaway helpers outside the repo can be anything.
@@ -40,10 +41,13 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **Every exit path after an unmount must release held adapters and call `restoreVolumes()`.** `fail()` and `exitIfCancelled()` already do both. Don't add an `exit()` that skips them, and add an `exitIfCancelled()` checkpoint around any new slow step before or after capture.
 - **An unmount we stop waiting for can still finish later.** Until it does, the volume still looks mounted. `VolumeRestorer` waits for Disk Arbitration's answer before it calls a volume back.
 - **A stalled data phase can end with a good status and missing data.** Keep the short page: `DriveReport.build` reports it, and won't call the drive healthy if it was IDENTIFY, SMART data or thresholds. A short Device Statistics page is only listed as a problem, because the log is optional and some adapters may not pass it through.
+- **Drives keep the two self-test logs unevenly.** The Transcend SSD220S leaves the test type and the checksum out of the standard log (0x06), and its extended log (0x07) is sound but doesn't last: Linux saw two extended tests in it on 2026-12-21, and six power cycles later only one entry was left, with the hours but no type or result. An entry like that is never shown as passed. The Crucial m4 claims 3,449 sectors for the extended log, and its standard one is right. So the extended log is read only when the standard one is unusable or empty.
+- **The self-test status byte lies at first.** Right after a start it can still show how the previous test ended. `SelfTestMonitor` counts a result only from a new log entry, once the test was seen running, or if the byte changed and stayed changed for 10 s.
+- **During a self-test, the first Ctrl-C must not abort transfers** (`Cancellation.hold`), or the stop command could never be sent. A second Ctrl-C does abort them.
 - **Signals (INT, TERM, HUP) only set a flag** (`Cancellation`) and abort the transfer in flight. The main thread does the cleanup.
 - **Right after capture, creating the `IOUSBHostInterface` can fail** ("Failed [super init]", 0xE00002C9) while macOS is still tearing down its drivers, for example as an AppleRAID set is dismantled. `openInterface` retries for about 3 s. Capture the target drive and open its transport *before* holding RAID siblings.
 - **The Insignia never answers Bulk-Only,** so a UAS failure that falls back to Bulk-Only just times out. `collect()` stops after TEST UNIT READY and INQUIRY both fail at the transport level.
-- **AppleRAID members are found by `AppleRAID-SetUUID`** on `AppleRAIDMember` registry objects, which exist even while the set is offline. `read` holds the set's other drives during the read so the set comes back whole, and refuses if the set's `AppleRAID-Members` list includes a drive it can't hold. Verified 2026-12-22: Jam Pool came back online and remounted with no replug.
+- **AppleRAID members are found by `AppleRAID-SetUUID`** on `AppleRAIDMember` registry objects, which exist even while the set is offline. `read` holds the set's other drives during the read so the set comes back whole, and refuses if the set's `AppleRAID-Members` list includes a drive it can't hold. Verified 2026-12-22, for reads and for a whole short self-test: Jam Pool came back online and remounted with no replug.
 - **Disk Arbitration dissenter codes can be wrapped errno values** (`0xC000 | errno`; `0xC010` = EBUSY).
 - **AppleRAID members:** capturing one can mark it Failed and take the set offline even when the volume is unmounted. A physical replug of both drives fixes it. `read` refuses RAID members unless `--allow-raid-member` is passed.
 - **Adapters that macOS drove with UAS may ignore Bulk-Only afterwards** (the Insignia `6655:a578` does). That's why `auto` prefers UAS.

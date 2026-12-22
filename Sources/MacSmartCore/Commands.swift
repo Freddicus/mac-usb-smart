@@ -2,7 +2,8 @@
 //
 // Every command this tool can send is built here, and `ReadOnlyPolicy.check`
 // must approve a CDB before the transport will send it. The transport also has
-// no data-out path, so nothing can ever be written to the drive.
+// no data-out path, so nothing can ever be written to the drive. The only commands
+// that are more than a read start or stop a self-test, and they need extra permission.
 
 /// A SCSI command descriptor block plus how many bytes the device should return.
 public struct Command: Equatable, Sendable {
@@ -34,6 +35,8 @@ public enum ATACmd {
 public enum SMARTFeature {
     public static let readData: UInt8 = 0xD0
     public static let readThresholds: UInt8 = 0xD1
+    public static let executeOffline: UInt8 = 0xD4
+    public static let readLog: UInt8 = 0xD5
     public static let returnStatus: UInt8 = 0xDA
 }
 
@@ -79,6 +82,27 @@ public enum Commands {
     public static func smartReturnStatus() -> Command {
         ataPassThrough16(name: "SMART RETURN STATUS", proto: .nonData, extend: false, checkCondition: true,
                          features: UInt16(SMARTFeature.returnStatus), count: 0, lba: smartSignatureLBA, command: ATACmd.smart)
+    }
+
+    /// SMART READ LOG for the self-test log (address 0x06): 512 bytes in.
+    public static func smartReadSelfTestLog() -> Command {
+        ataPassThrough16(name: "SMART READ LOG 0x06 (self-tests)", proto: .pioDataIn, extend: false, checkCondition: false,
+                         features: UInt16(SMARTFeature.readLog), count: 1, lba: smartSignatureLBA | 0x06, command: ATACmd.smart)
+    }
+
+    /// SMART EXECUTE OFF-LINE IMMEDIATE: start a self-test. It runs inside the drive (off-line
+    /// mode, never captive), and the drive keeps answering commands meanwhile.
+    public static func startSelfTest(_ kind: SelfTestKind) -> Command {
+        executeOffline(name: "START \(kind.rawValue.uppercased()) SELF-TEST", subcommand: kind.number)
+    }
+
+    /// SMART EXECUTE OFF-LINE IMMEDIATE: stop the running self-test.
+    public static func abortSelfTest() -> Command { executeOffline(name: "ABORT SELF-TEST", subcommand: 0x7F) }
+
+    private static func executeOffline(name: String, subcommand: UInt8) -> Command {
+        ataPassThrough16(name: name, proto: .nonData, extend: false, checkCondition: false,
+                         features: UInt16(SMARTFeature.executeOffline), count: 0, lba: smartSignatureLBA | UInt64(subcommand),
+                         command: ATACmd.smart)
     }
 
     /// READ LOG EXT for one 512-byte page of a General Purpose Log (e.g. 0x04 Device Statistics).
@@ -139,7 +163,8 @@ public enum ReadOnlyPolicy {
         }
     }
 
-    public static func check(_ cmd: Command) throws {
+    /// `selfTests` also allows starting and stopping a self-test. Only `macsmart selftest` passes it.
+    public static func check(_ cmd: Command, selfTests: Bool = false) throws {
         guard let op = cmd.cdb.first else { throw Violation.badLength(0) }
         switch op {
         case SCSIOp.testUnitReady, SCSIOp.requestSense, SCSIOp.inquiry:
@@ -159,6 +184,13 @@ public enum ReadOnlyPolicy {
             switch ata {
             case ATACmd.identifyDevice, ATACmd.readLogExt:
                 allowed = true
+            case ATACmd.smart where feature == SMARTFeature.readLog:
+                let log = Commands.smartReadSelfTestLog()
+                allowed = cmd.cdb == log.cdb && cmd.dataInLength == log.dataInLength
+            case ATACmd.smart where feature == SMARTFeature.executeOffline:
+                // The neighbours of these run captive or vendor tests, so only exact copies pass.
+                allowed = selfTests && [Commands.startSelfTest(.short), Commands.startSelfTest(.extended), Commands.abortSelfTest()]
+                    .contains { $0.cdb == cmd.cdb && $0.dataInLength == cmd.dataInLength }
             case ATACmd.smart:
                 allowed = [SMARTFeature.readData, SMARTFeature.readThresholds, SMARTFeature.returnStatus].contains(feature)
             default:

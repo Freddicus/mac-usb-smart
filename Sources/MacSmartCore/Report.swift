@@ -13,6 +13,9 @@ public struct RawPages: Equatable, Sendable {
     public var smartData: [UInt8]?
     public var smartThresholds: [UInt8]?
     public var deviceStatistics: [Int: [UInt8]] = [:]
+    public var selfTestLog: [UInt8]?
+    /// The first sector of the extended self-test log; read only if the standard one says nothing.
+    public var selfTestLogExtended: [UInt8]?
     /// The adapter didn't answer even the first commands (not saved in a dump).
     public var adapterSilent = false
 
@@ -24,6 +27,8 @@ public struct RawPages: Equatable, Sendable {
         public static let returnStatusSense = "return-status-sense.bin"
         public static let smartData = "smart-data.bin"
         public static let smartThresholds = "smart-thresholds.bin"
+        public static let selfTestLog = "self-test-log.bin"
+        public static let selfTestLogExtended = "self-test-log-extended.bin"
         public static func deviceStatistics(page: Int) -> String { "devstat-page\(page).bin" }
         public static let statisticsPages = [1, 4, 7]
     }
@@ -39,6 +44,8 @@ public struct RawPages: Equatable, Sendable {
         p.returnStatusSense = read(File.returnStatusSense)
         p.smartData = read(File.smartData)
         p.smartThresholds = read(File.smartThresholds)
+        p.selfTestLog = read(File.selfTestLog)
+        p.selfTestLogExtended = read(File.selfTestLogExtended)
         for page in File.statisticsPages {
             if let b = read(File.deviceStatistics(page: page)) { p.deviceStatistics[page] = b }
         }
@@ -57,6 +64,12 @@ public struct DriveReport: Codable, Equatable, Sendable {
     public var selfAssessment: String?
     public var attributes: [Attribute] = []
     public var statistics: [Statistic] = []
+    /// The drive's self-test log, newest first. nil when it wasn't read.
+    public var selfTests: [SelfTest]?
+    /// How much of a self-test is left, if one was running during the read.
+    public var selfTestPercentLeft: Int?
+    /// How the last self-test failed, from the SMART data's status byte. It counts if the log doesn't show the failure.
+    public var selfTestFailure: String?
     public var summary: Summary
     /// Things that went wrong while reading (failed commands, bad checksums).
     public var problems: [String] = []
@@ -214,7 +227,16 @@ extension DriveReport {
         }
         if incomplete(pages.smartData, "SMART data") { r.smartChecksumValid = false }
         if incomplete(pages.smartThresholds, "SMART thresholds") { r.thresholdsChecksumValid = false }
+        r.selfTests = SelfTestLogs(pages).best?.tests
+        if r.selfTests == nil, pages.selfTestLog != nil || pages.selfTestLogExtended != nil {
+            r.problems.append("The drive's self-test log is incomplete or damaged; not used")
+        }
         if let b = pages.smartData, var smart = SMARTData(b) {
+            if smart.checksumValid {
+                if smart.selfTestRunning { r.selfTestPercentLeft = smart.selfTestPercentLeft }
+                let last = SelfTest(typeCode: 0, status: smart.selfTestStatus, hours: 0, lba: 0)
+                if last.result == "failed" { r.selfTestFailure = last.detail }
+            }
             if let t = pages.smartThresholds, t.count == 512 {
                 let valid = t.reduce(UInt8(0)) { $0 &+ $1 } == 0
                 r.thresholdsChecksumValid = valid
@@ -249,6 +271,11 @@ extension DriveReport {
             }
         }
         r.summary = assess(r)
+        r.selfTests = r.selfTests?.map { t in
+            var t = t
+            t.powerOnHours = SelfTest.unwrap(loggedHours: t.loggedHours, now: r.summary.powerOnHours)
+            return t
+        }
         return r
     }
 
@@ -372,6 +399,13 @@ extension DriveReport {
                     "\(a.name) (\(a.id)) \(now ? "is" : "was once") at its threshold (an age/usage attribute, not a failure predictor).", a.id)
             }
         }
+        if let t = SelfTestLog.standingFailure(r.selfTests ?? []) {
+            let sector = t.failingSector.map { " at sector \(Fmt.int($0))" } ?? ""
+            add("warning", "The drive failed its own \(t.type) self-test (\(t.detail ?? "no reason given")\(sector)). Back up this drive.")
+        } else if let why = r.selfTestFailure {
+            add("warning", "The drive's last self-test failed (\(why)). Back up this drive.")
+        }
+        if let left = r.selfTestPercentLeft { add("note", "A self-test is running: \(left)% left.") }
         // Counters checked only where the attribute's name says it means what we think.
         func count(_ id: Int, _ words: String...) -> UInt64? {
             guard let a = r.attribute(id, meaning: words) else { return nil }
@@ -489,6 +523,7 @@ extension DriveReport {
         row("Drive's own check:", selfAssessment == "not reported"
             ? "not reported by this adapter (verdict is from the attributes)"
             : selfAssessment ?? "not available")
+        if let tests = selfTests { row("Last self-test:", tests.first.map(DriveReport.describe) ?? "none recorded") }
         if let life = summary.lifeUsedPercent {
             let srcs = summary.lifeUsedSources
             let detail = Set(srcs.map(\.percent)).count > 1
@@ -515,6 +550,15 @@ extension DriveReport {
             for p in problems { lines.append("  problem: \(p)") }
         }
         return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// "extended, passed at 8,499 hours"
+    static func describe(_ t: SelfTest) -> String {
+        let hours = t.powerOnHours ?? UInt64(t.loggedHours)
+        var when = "at \(Fmt.int(hours)) hours"
+        if hours != UInt64(t.loggedHours) { when += " or earlier" }      // the log keeps only 16 bits
+        if t.typeCode == 0 && t.result == "unknown" { return when + "; the drive kept no type or result" }
+        return "\(t.type), " + (t.result == "failed" ? "FAILED" + (t.detail.map { " (\($0))" } ?? "") : t.result) + " " + when
     }
 
     func renderDetails() -> String {
@@ -555,6 +599,13 @@ extension DriveReport {
             lines.append("")
             lines.append("Device statistics")
             for s in statistics { lines.append("  " + s.name.padding(toLength: 46, withPad: " ", startingAt: 0) + Fmt.int(s.value)) }
+        }
+        if let tests = selfTests, !tests.isEmpty {
+            lines.append("")
+            lines.append("Self-tests, newest first")
+            for t in tests {
+                lines.append("  " + DriveReport.describe(t) + (t.failingSector.map { ", first bad sector \(Fmt.int($0))" } ?? ""))
+            }
         }
         return lines.joined(separator: "\n") + "\n"
     }

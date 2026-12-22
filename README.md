@@ -43,18 +43,26 @@ sudo macsmart read --details     # every attribute and statistic
 sudo macsmart read --json        # for scripts
 sudo macsmart read --dump ~/m4   # also save the raw pages
 macsmart show ~/m4               # report from saved pages, no root
+sudo macsmart selftest           # have the drive test itself (--extended for the full test)
 ```
 
 
-**What happens to your volumes:** `read` unmounts the drive's volumes first, the same polite unmount Finder's Eject does. While the tool runs, the drive is gone from macOS. Afterwards, the tool waits for the volumes to come back and mounts any that macOS didn't. Use `--no-unmount` to refuse instead. Ctrl-C, or closing the terminal, at any point still puts the volumes back.
+**What happens to your volumes:** `read` and `selftest` unmount the drive's volumes first, the same polite unmount Finder's Eject does. While the tool runs, the drive is gone from macOS. Afterwards, the tool waits for the volumes to come back and mounts any that macOS didn't. Use `--no-unmount` to refuse instead. Ctrl-C, or closing the terminal, at any point still puts the volumes back.
 
 **AppleRAID sets:** when one member drive disappears from a live set, AppleRAID marks it Failed and the set goes offline until every drive is replugged. With `--allow-raid-member`, `read` also holds the set's other drives during the read (it captures them but sends them nothing). It then releases all of them together, so the set comes back whole: a software replug of every drive.
 
-`read` refuses when:
+`read` and `selftest` refuse when:
 - a volume on the drive is in use, so it can't be unmounted (it never forces an unmount);
 - the drive is in an AppleRAID set, unless you pass `--allow-raid-member`;
 - the serial matches more than one adapter (use `--location`);
 - the USB device you name isn't a storage adapter.
+
+**Self-tests:** `selftest` starts the drive's own short test, waits for it, and prints the same report as `read`. It takes the same options.
+- The short test takes a minute or two. `--extended` reads the whole drive, which can take hours on a large hard drive. The drive's own estimate is shown at the start.
+- The volumes stay unmounted until the test ends. macsmart has to keep the adapter, because giving it back resets it, and that may stop the test.
+- Ctrl-C stops the test and puts the volumes back.
+- A self-test doesn't change your files. The drive adds the result to its own log, which `read` shows as "Last self-test".
+- **Exit codes** are the same as for `read`: a failed test gives 3 (watch), and a test that couldn't finish gives 1.
 
 **Docks with several drives:** only the first drive an adapter offers is read. The report says so when there are others.
 
@@ -108,6 +116,7 @@ sequenceDiagram
     D-->>U: passed / failing (in the sense data)
     U->>A: SMART READ DATA + THRESHOLDS
     U->>A: READ LOG EXT 0x04 (Device Statistics 1, 4, 7)
+    U->>A: SMART READ LOG 0x06 (self-tests), or READ LOG EXT 0x07
     U->>M: release the device
     M-->>A: reset and re-attach Apple's drivers
     U->>M: wait for the volumes (by UUID), mount any still unmounted
@@ -155,8 +164,9 @@ flowchart LR
 ## Read-only by construction
 
 - No transport has a data-out path. UAS never opens its data-out pipe, and a WRITE READY from the device is a protocol error.
-- Every command must pass `ReadOnlyPolicy.check` before it is sent. Allowed: TEST UNIT READY, INQUIRY, REQUEST SENSE, and ATA PASS-THROUGH (16) carrying IDENTIFY DEVICE, SMART READ DATA, SMART READ THRESHOLDS, SMART RETURN STATUS or READ LOG EXT, with data-in or no data.
-- The tests check that writes, SECURITY ERASE, SMART self-test starts, PIO-out and malformed CDBs are refused.
+- Every command must pass `ReadOnlyPolicy.check` before it is sent. Allowed: TEST UNIT READY, INQUIRY, REQUEST SENSE, and ATA PASS-THROUGH (16) carrying IDENTIFY DEVICE, SMART READ DATA, SMART READ THRESHOLDS, SMART READ LOG (the self-test log only), SMART RETURN STATUS or READ LOG EXT, with data-in or no data.
+- `selftest` may send three more: start a short test, start an extended test, and stop the test. They're compared byte for byte, because their neighbours run other kinds of test. `read` can't send them.
+- The tests check that writes, SECURITY ERASE, every other SMART self-test or off-line command, PIO-out and malformed CDBs are refused.
 
 ## The report
 
@@ -169,7 +179,7 @@ flowchart TD
     g -- yes --> X["UNKNOWN"]
     g -- no --> p{"A pre-failure attribute<br/>at its threshold now?"}
     p -- yes --> F
-    p -- no --> b{"Reallocated / pending / uncorrectable > 0,<br/>pre-failure threshold hit in the past,<br/>age attribute at threshold now,<br/>or ≥ 100% life used?"}
+    p -- no --> b{"Reallocated / pending / uncorrectable > 0,<br/>a failed self-test,<br/>pre-failure threshold hit in the past,<br/>age attribute at threshold now,<br/>or ≥ 100% life used?"}
     b -- yes --> W["WATCH"]
     b -- no --> t{"Thresholds page<br/>incomplete or bad checksum?"}
     t -- yes --> X
@@ -185,6 +195,10 @@ flowchart TD
   - temperature attributes past their limit (the drive ran hot, which isn't a failure);
   - age attributes that once hit their threshold.
 - **Garbled thresholds** are never used. What the attributes warn about still counts.
+- **Self-tests:** a failure counts until a later test covers it. An extended pass clears any failure, and a short pass clears only a short one.
+- **Two self-test logs:** the standard one is used if it's sound and has entries, otherwise the extended one. Some drives only keep one of them properly.
+- **An entry with no type and no result** is shown as just that, not as a passed test. The Transcend SSD220S loses those details after a few power cycles.
+- **Self-test hours** are logged in 16 bits, so they start again after 65,535. The report shows the latest time that fits, marked "or earlier".
 - **Life used** is the larger of the standard Device Statistics value and, on Crucial/Micron SSDs only (except the old Crucial M225), attribute 202.
 - **Data written and read** come only from Device Statistics. Vendor attributes (241/242) use units that vary by model.
 - **Checks follow the names.** A count like "reallocated sectors" is only checked when the attribute's name says that's what the ID means for this drive.
@@ -213,6 +227,7 @@ SMART attribute IDs mean different things on different drives. When smartmontool
 flowchart TB
     subgraph cli["macsmart (executable: IOKit, IOUSBHost)"]
         main["main.swift<br/>CLI: list, read, show"]
+        selft["SelfTestCommand.swift<br/>selftest: start, follow, stop"]
         reg["Registry.swift<br/>find adapters, disks, safety"]
         vol["Volumes.swift<br/>unmount / remount<br/>(Disk Arbitration)"]
         cap["CapturedAdapter.swift<br/>capture, interface, release"]
@@ -227,6 +242,7 @@ flowchart TB
         pars["Parsers.swift<br/>INQUIRY, IDENTIFY, SMART,<br/>statistics, sense"]
         rep["Report.swift<br/>report, assessment, rendering"]
         dump["Dump.swift<br/>save --dump pages"]
+        stest["SelfTest.swift<br/>self-test log, following a test"]
         vres["VolumeRestore.swift<br/>when a volume is back"]
         names["AttributeNames.swift"]
     end
@@ -236,6 +252,8 @@ flowchart TB
     uasT --> cap & uasC & cmds
     main --> botT & uasT & dump
     vol --> vres
+    main --> selft --> stest
+    rep --> stest
     rep --> pars & names
 ```
 
@@ -251,10 +269,12 @@ flowchart TB
 | 2026-12-22 | JMicron JMS578 `152d:0578`, firmware 2.09 | Transcend SSD220S 480 GB | UAS, USB 3 streams | Attributes, thresholds and statistics read. macOS itself drives this adapter with Bulk-Only, but it also offers UAS. Its SMART RETURN STATUS reply has empty ATA registers, so the drive's own check shows "not reported" and the verdict comes from the attributes, as `smartctl` does. Its USB serial is the shared placeholder `0123456789ABCDEF`, so use `--location`. |
 | 2026-12-22 | Insignia + JMicron, as an AppleRAID span | Each drive in turn, with the other held | UAS, USB 3 streams | Set back online and remounted with no replug |
 | 2026-12-22 | Both Insignia adapters, as an AppleRAID span | Each drive in turn, with the other held | UAS, USB 3 streams | Auto unmount, read, and the set back online and remounted with no replug |
+| 2026-12-22 | Insignia NS-PACS2B25(-C) `6655:a578` | Crucial m4 256 GB | UAS, USB 3 streams | Self-test log read; its entries match `smartctl`, plus an extended test that finished later |
+| 2026-12-22 | Both Insignia adapters, as an AppleRAID span | Transcend SSD220S 480 GB, with the other held | UAS, USB 3 streams | `selftest` ran the short test to the end and it passed, with progress in steps of 10%. In a second run, Ctrl-C at 50% stopped it. Both times the set came back online and remounted with no replug. |
 | 2026-12-21 | Realtek card reader `0bda:0306` | (no SATA) | Bulk-Only | TEST UNIT READY and INQUIRY work |
 | 2026-12-21 | Insignia, as above | Crucial m4 | Bulk-Only | No answers; the adapter needs UAS once macOS has used it |
 
-Not yet tested: other bridge chips (ASMedia, VIA, Realtek SATA, other JMicron models), the USB 2 UAS path (adapter behind a USB 2 hub), and spinning drives.
+Not yet tested: a real extended self-test, other bridge chips (ASMedia, VIA, Realtek SATA, other JMicron models), the USB 2 UAS path (adapter behind a USB 2 hub), and spinning drives.
 
 ## Prior art
 
@@ -270,17 +290,17 @@ macsmart needs only `sudo` and nothing installed. The price is that the drive is
 
 ## Known gaps
 
-- No self-test log, and no way to start a self-test (deliberately disallowed for now).
+- Self-tests: only the short and extended ones, and the volumes stay unmounted while they run.
 - Standard SAT only. Bridges that need vendor commands, or only support ATA PASS-THROUGH (12), report that IDENTIFY failed.
 - No UAS task-management recovery. A timeout ends the session.
 - AppleRAID sets: holding every member brings the set back without a replug (verified on a two-drive span). If a member is on something other than a USB adapter, `read` refuses.
 
 ## Roadmap
 
-Ideas, roughly in order. Nothing here writes to a drive; read-only stays a hard rule.
+Ideas, roughly in order. Nothing here writes to a drive; that stays a hard rule.
 
 - **Homebrew tap** (`brew install freddicus/tap/macsmart`), with smartmontools as a recommended dependency.
-- **Self-test log and error log.** Both are read-only log pages, so they fit the rules. Starting a self-test stays out.
+- **Error log.** A read-only log page, so it fits the rules.
 - **More bridges.** ASMedia, JMicron and Realtek SATA bridges, and the USB 2 (Bulk-Only) path, need testing on real hardware. Results go in the table above.
 - **NVMe in USB enclosures.** Realtek RTL9210 and JMicron JMS583 bridges pass NVMe health data through vendor commands. It's a bigger piece of work.
 - **Watching.** A `launchd` job that checks drives on a schedule and notifies when a verdict gets worse.

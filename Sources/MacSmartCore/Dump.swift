@@ -29,6 +29,7 @@ extension RawPages {
         let files: [(name: String, bytes: [UInt8]?)] = [
             (File.inquiry, inquiry), (File.identify, identify), (File.returnStatusSense, returnStatusSense),
             (File.smartData, smartData), (File.smartThresholds, smartThresholds),
+            (File.selfTestLog, selfTestLog), (File.selfTestLogExtended, selfTestLogExtended),
         ] + (1...7).map { (File.deviceStatistics(page: $0), deviceStatistics[$0]) }
 
         func move(_ from: URL, _ to: URL) throws {

@@ -88,7 +88,8 @@ final class CapturedAdapter {
     private var _interrupted = false
     private var abortables: [IOUSBHostPipe] = []
     let verbose: Bool
-    let timeout: TimeInterval
+    /// Per transfer. Main thread only.
+    var timeout: TimeInterval
 
     var interrupted: Bool { lock.withLock { _interrupted } }
 
@@ -234,6 +235,12 @@ struct CommandResult {
 protocol Transport: AnyObject {
     var name: String { get }
     var interrupted: Bool { get }
+    /// Let commands that start or stop a self-test through ReadOnlyPolicy. Off unless `selftest` is running one.
+    var allowSelfTests: Bool { get set }
+    /// False once the adapter can't take more commands until it is released (UAS can't recover from a timeout).
+    var usable: Bool { get }
+    /// Per transfer, in seconds.
+    var timeout: TimeInterval { get set }
     func execute(_ command: Command) throws -> CommandResult
     func interrupt()
     func close()
