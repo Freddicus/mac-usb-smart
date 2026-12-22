@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+# actions/checkout can't fetch from SHA-256 repositories (it creates a SHA-1 repo first),
+# so each job checks out by hand.
+
 jobs:
   test:
     name: Test (${{ matrix.drivedb }} smartmontools)
@@ -18,7 +21,13 @@ jobs:
       matrix:
         drivedb: [with, without]
     steps:
-      - uses: actions/checkout@v5
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch -q --depth=1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
 
       - name: Install smartmontools
         if: matrix.drivedb == 'with'
@@ -51,9 +60,17 @@ jobs:
     name: Universal binary
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v5
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch -q --depth=1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+          git log -1 --format='%H %s'
+
       - name: Build for Apple silicon and Intel
         run: swift build -c release --arch arm64 --arch x86_64
+
       - name: Check architectures
         run: |
           bin="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/macsmart"

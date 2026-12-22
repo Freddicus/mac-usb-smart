@@ -19,8 +19,6 @@ import Foundation
 
 // MARK: - Helpers
 
-struct Failure: Error, CustomStringConvertible { let description: String }
-
 func say(_ s: String) { FileHandle.standardError.write(Data(("==> " + s + "\n").utf8)) }
 
 func die(_ s: String) -> Never {
@@ -28,24 +26,36 @@ func die(_ s: String) -> Never {
     exit(1)
 }
 
-/// Runs a command. Output is captured and returned (and echoed on failure), unless `stream` is set.
+/// Runs a command. Only stdout is returned, so it can be parsed; stderr is kept separately and
+/// echoed if the command fails (or returned too, with `withStderr`, for tools like codesign -d
+/// that report on stderr). With `stream`, both go straight to the terminal.
 @discardableResult
-func run(_ args: [String], stream: Bool = false, allowFailure: Bool = false) -> (status: Int32, out: String) {
+func run(_ args: [String], in directory: String? = nil, stream: Bool = false, allowFailure: Bool = false,
+         withStderr: Bool = false) -> (status: Int32, out: String) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
     p.arguments = args
-    let pipe = Pipe()
-    if !stream { p.standardOutput = pipe; p.standardError = pipe }
+    if let directory { p.currentDirectoryURL = URL(fileURLWithPath: directory) }
+    let outPipe = Pipe()
+    // stderr goes to a file, not a second pipe, so neither stream can fill up and block the other.
+    let errURL = FileManager.default.temporaryDirectory.appendingPathComponent("release-\(UUID().uuidString).err")
+    FileManager.default.createFile(atPath: errURL.path, contents: nil)
+    defer { try? FileManager.default.removeItem(at: errURL) }
+    if !stream {
+        p.standardOutput = outPipe
+        p.standardError = try? FileHandle(forWritingTo: errURL)
+    }
     do { try p.run() } catch { die("could not run \(args[0]): \(error)") }
     var data = Data()
-    if !stream { data = pipe.fileHandleForReading.readDataToEndOfFile() }
+    if !stream { data = outPipe.fileHandleForReading.readDataToEndOfFile() }
     p.waitUntilExit()
     let out = String(decoding: data, as: UTF8.self)
+    let err = (try? String(contentsOf: errURL, encoding: .utf8)) ?? ""
     if p.terminationStatus != 0 && !allowFailure {
-        if !out.isEmpty { FileHandle.standardError.write(Data(out.utf8)) }
+        for text in [out, err] where !text.isEmpty { FileHandle.standardError.write(Data(text.utf8)) }
         die("\(args.joined(separator: " ")) failed (exit \(p.terminationStatus))")
     }
-    return (p.terminationStatus, out.trimmingCharacters(in: .whitespacesAndNewlines))
+    return (p.terminationStatus, (withStderr ? out + err : out).trimmingCharacters(in: .whitespacesAndNewlines))
 }
 
 // MARK: - Arguments
@@ -95,13 +105,22 @@ run(["git", "fetch", "--quiet", "--tags", "origin"])
 if run(["git", "merge-base", "--is-ancestor", "origin/main", "HEAD"], allowFailure: true).status != 0 {
     die("main is behind origin/main; pull first")
 }
-if run(["git", "rev-parse", "-q", "--verify", "refs/tags/\(tag)"], allowFailure: true).status == 0 {
-    die("tag \(tag) already exists")
-}
 if run(["git", "config", "user.signingkey"], allowFailure: true).out.isEmpty {
     die("git has no user.signingkey; the release tag must be signed")
 }
 if run(["gh", "auth", "status"], allowFailure: true).status != 0 { die("gh is not logged in") }
+/// Set when an earlier run tagged this commit but didn't finish publishing: skip the commit and
+/// tag, and do the rest (rebuild, sign, notarize, push, publish) again.
+var resuming = false
+if run(["git", "rev-parse", "-q", "--verify", "refs/tags/\(tag)"], allowFailure: true).status == 0 {
+    if run(["gh", "release", "view", tag], allowFailure: true).status == 0 { die("\(tag) is already released") }
+    let tagged = run(["git", "rev-parse", "\(tag)^{commit}"]).out
+    guard tagged == run(["git", "rev-parse", "HEAD"]).out else {
+        die("tag \(tag) exists but isn't HEAD; if it's a leftover, delete it with git tag -d \(tag)")
+    }
+    say("Tag \(tag) exists on HEAD with no release yet: finishing that release")
+    resuming = true
+}
 
 say("Finding the signing identity")
 /// Valid code-signing identities (those with a private key), as (SHA-1, name).
@@ -176,25 +195,37 @@ let versionFile = "Sources/macsmart/Version.swift"
 let versionSource = try! String(contentsOfFile: versionFile, encoding: .utf8)
 let versionLine = "let macsmartVersion = \"\(version)\""
 let bumpVersion = !versionSource.contains(versionLine)
-if bumpVersion {
-    say("Setting the version to \(version)")
-    let updated = versionSource.replacingOccurrences(
-        of: #"let macsmartVersion = "[^"]*""#, with: versionLine, options: .regularExpression)
-    try! updated.write(toFile: versionFile, atomically: true, encoding: .utf8)
+if bumpVersion && resuming { die("tag \(tag) is on a commit whose Version.swift doesn't say \(version)") }
+let bumpedSource = versionSource.replacingOccurrences(
+    of: #"let macsmartVersion = "[^"]*""#, with: versionLine, options: .regularExpression)
+
+// Build in a separate worktree of HEAD, with the new version written there, so this checkout is
+// never edited until the real run commits the bump. Interrupting or failing leaves it untouched.
+// The worktree is kept between runs, so its build cache stays warm.
+let worktree = ".build/release-worktree"
+run(["git", "worktree", "prune"])
+if FileManager.default.fileExists(atPath: worktree + "/.git") {
+    run(["git", "checkout", "-q", "--detach", "--force", run(["git", "rev-parse", "HEAD"]).out], in: worktree)
+    run(["git", "clean", "-q", "-fdx", "-e", ".build"], in: worktree)
+} else {
+    try? FileManager.default.removeItem(atPath: worktree)
+    run(["git", "worktree", "add", "-q", "--detach", worktree, "HEAD"])
 }
-// A dry run must leave the working tree as it found it.
-func restoreVersionFile() { if dryRun && bumpVersion { try? versionSource.write(toFile: versionFile, atomically: true, encoding: .utf8) } }
+if bumpVersion {
+    say("Building as version \(version) (the bump is committed only when publishing)")
+    try! bumpedSource.write(toFile: worktree + "/" + versionFile, atomically: true, encoding: .utf8)
+}
 
 say("Building the universal binary")
 let buildArgs = ["swift", "build", "-c", "release", "--arch", "arm64", "--arch", "x86_64"]
-run(buildArgs, stream: true)
-let binDir = run(buildArgs + ["--show-bin-path"]).out
+run(buildArgs, in: worktree, stream: true)
+// stdout only (see run), and the last line, in case SwiftPM prints anything before the path.
+let binDir = run(buildArgs + ["--show-bin-path"], in: worktree).out.split(separator: "\n").last.map(String.init) ?? ""
 let built = binDir + "/macsmart"
 let archs = run(["lipo", "-archs", built]).out
-guard archs.contains("arm64"), archs.contains("x86_64") else { restoreVersionFile(); die("expected arm64 and x86_64, got \(archs)") }
+guard archs.contains("arm64"), archs.contains("x86_64") else { die("expected arm64 and x86_64, got \(archs)") }
 let reported = run([built, "--version"]).out
-guard reported == "macsmart \(version)" else { restoreVersionFile(); die("the binary reports \(reported)") }
-restoreVersionFile()
+guard reported == "macsmart \(version)" else { die("the binary reports \(reported)") }
 
 let stageRoot = ".build/release-artifacts/\(tag)"
 let folderName = "macsmart-\(version)"
@@ -203,7 +234,7 @@ let zipName = "macsmart-\(version)-macos-universal.zip"
 let zip = stageRoot + "/" + zipName
 try? FileManager.default.removeItem(atPath: stageRoot)
 try! FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
-for (from, to) in [(built, "macsmart"), ("LICENSE", "LICENSE"), ("README.md", "README.md")] {
+for (from, to) in [(built, "macsmart"), (worktree + "/LICENSE", "LICENSE"), (worktree + "/README.md", "README.md")] {
     try! FileManager.default.copyItem(atPath: from, toPath: folder + "/" + to)
 }
 
@@ -211,7 +242,7 @@ say("Signing")
 run(["codesign", "--force", "--sign", signer.hash, "--options", "runtime", "--timestamp",
      "--identifier", bundleID, folder + "/macsmart"])
 run(["codesign", "--verify", "--strict", "--verbose=2", folder + "/macsmart"])
-let details = run(["codesign", "-dvv", folder + "/macsmart"]).out
+let details = run(["codesign", "-dvv", folder + "/macsmart"], withStderr: true).out   // codesign -d reports on stderr
 guard details.contains("Authority=Developer ID Application"), details.contains("Timestamp=") else {
     die("the signature is missing a Developer ID authority or a secure timestamp:\n\(details)")
 }
@@ -223,8 +254,11 @@ if skipNotarize {
 } else {
     say("Notarizing (this usually takes a minute or two)")
     let result = run(["xcrun", "notarytool", "submit", zip, "--keychain-profile", notaryProfile,
-                      "--wait", "--output-format", "json"], allowFailure: true).out
-    let json = (try? JSONSerialization.jsonObject(with: Data(result.utf8))) as? [String: Any]
+                      "--wait", "--timeout", "30m", "--output-format", "json"], allowFailure: true).out
+    // stdout should be just the JSON; if anything precedes it, parse from the first "{".
+    let jsonText = result.range(of: "{").map { String(result[$0.lowerBound...]) } ?? result
+    let json = ((try? JSONSerialization.jsonObject(with: Data(result.utf8))) as? [String: Any])
+        ?? ((try? JSONSerialization.jsonObject(with: Data(jsonText.utf8))) as? [String: Any])
     let status = json?["status"] as? String
     let id = json?["id"] as? String
     if status != "Accepted" {
@@ -239,7 +273,7 @@ let sha = run(["shasum", "-a", "256", zip]).out.split(separator: " ").first.map(
 try! "\(sha)  \(zipName)\n".write(toFile: zip + ".sha256", atomically: true, encoding: .utf8)
 
 // Release notes: commits since the previous tag.
-let previous = run(["git", "describe", "--tags", "--abbrev=0"], allowFailure: true)
+let previous = run(["git", "describe", "--tags", "--abbrev=0", "--exclude", tag], allowFailure: true)
 let range = previous.status == 0 ? "\(previous.out)..HEAD" : "HEAD"
 let changes = run(["git", "log", range, "--no-merges", "--format=- %s"]).out
 // "Developer ID Application: Org Name (TEAMID)" -> "Org Name"
@@ -283,16 +317,25 @@ if dryRun {
 
 // MARK: - Publish
 
+// If anything below fails, running the same command again finishes the job: the preflight sees
+// the tag on HEAD with no release and resumes.
 if bumpVersion {
     say("Committing the version bump")
+    // The only write to this checkout: the same edit the release was built with, committed at once.
+    try! bumpedSource.write(toFile: versionFile, atomically: true, encoding: .utf8)
     run(["git", "commit", "-q", "-S", "-m", "Release \(tag)", versionFile])
 }
-say("Tagging \(tag) (signed)")
-run(["git", "tag", "-s", tag, "-m", "macsmart \(version)"])
+if !resuming {
+    say("Tagging \(tag) (signed)")
+    run(["git", "tag", "-s", tag, "-m", "macsmart \(version)"])
+}
 run(["git", "tag", "-v", tag])
 say("Pushing main and \(tag)")
-run(["git", "push", "origin", "main", tag], stream: true)
+// Atomic: either both main and the tag reach GitHub, or neither does.
+run(["git", "push", "--atomic", "origin", "main", tag], stream: true)
 say("Publishing the GitHub release")
-run(["gh", "release", "create", tag, zip, zip + ".sha256", "--title", "macsmart \(version)",
-     "--notes-file", stageRoot + "/notes.md", "--verify-tag"], stream: true)
+var releaseArgs = ["gh", "release", "create", tag, zip, zip + ".sha256", "--title", "macsmart \(version)",
+                   "--notes-file", stageRoot + "/notes.md", "--verify-tag"]
+if version.contains("-") { releaseArgs += ["--prerelease", "--latest=false"] }   // e.g. 1.1.0-rc.1
+run(releaseArgs, stream: true)
 say("Released \(tag)")
