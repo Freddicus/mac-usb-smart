@@ -103,6 +103,8 @@ public struct SMARTAttribute: Equatable, Sendable {
     /// The six raw bytes, for vendor-specific interpretations.
     public let rawBytes: [UInt8]
     public var threshold: UInt8?
+    /// Byte 11 of the entry (some vendors use it; drivedb byte order "r").
+    public var reserved: UInt8 = 0
 
     public var isPrefailure: Bool { flags & 0x0001 != 0 }
     /// smartctl's "FAILING_NOW": a threshold is set and the current value is at or below it.
@@ -135,7 +137,7 @@ public struct SMARTData: Equatable, Sendable {
             for (k, byte) in rawBytes.enumerated() { raw |= UInt64(byte) << (8 * UInt64(k)) }
             attrs.append(SMARTAttribute(id: id, flags: UInt16(b[o + 1]) | (UInt16(b[o + 2]) << 8),
                                         current: b[o + 3], worst: b[o + 4], raw: raw, rawBytes: rawBytes,
-                                        threshold: nil))
+                                        threshold: nil, reserved: b[o + 11]))
         }
         attributes = attrs
         checksumValid = b.reduce(UInt8(0)) { $0 &+ $1 } == 0

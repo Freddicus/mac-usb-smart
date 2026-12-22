@@ -167,7 +167,25 @@ flowchart TD
   - age attributes that once hit their threshold.
 - **Life used** is the larger of the standard Device Statistics value and, on Crucial/Micron SSDs only, attribute 202.
 - **Data written and read** come only from Device Statistics. Vendor attributes (241/242) use units that vary by model.
-- **Attribute names are generic.** Some vendors reuse IDs with other meanings. `--details` shows every raw value.
+- **Checks follow the names.** A count like "reallocated sectors" is only checked when the attribute's name says that's what the ID means for this drive.
+
+## Attribute names (optional smartmontools)
+
+SMART attribute IDs mean different things on different drives. When smartmontools is installed, usb-smart reads its drive database (`drivedb.h`) at runtime. It then shows the same names and raw-value formats as `smartctl`. For example, on a Crucial m4, 181 is `Non4k_Aligned_Access`, shown as three counters (`2476 1404 1072`). Without the database it would be one big number.
+
+| | With smartmontools | Without |
+|---|---|---|
+| Attribute names | per drive model and firmware | built-in generic table |
+| Raw values | smartctl's formats | smartctl's default formats for common IDs, otherwise one number |
+| Verdict and summary | same | same |
+| Exit code | same | same |
+
+- **Where it looks:** `drivedb.h` under `share/smartmontools` in `/opt/homebrew`, `/usr/local` or `/opt/local`. Local additions in `etc/smart_drivedb.h` are read first, as smartctl does.
+- **`--drivedb FILE`** uses a specific file. It's an error if that file can't be read.
+- **`--no-drivedb`** forces the generic names.
+- **`--details` and `--json`** say which source was used (`attributeNames` in JSON).
+- **Missing or unreadable database:** usb-smart notes it and carries on with generic names. It never fails because smartmontools is absent.
+- **Why it's loaded at runtime instead of bundled:** `drivedb.h` is GPL. This also means `update-smart-drivedb` keeps it current.
 
 ## Code layout
 
@@ -227,7 +245,6 @@ usb-smart needs only `sudo` and nothing installed. The price is that the drive i
 
 ## Known gaps
 
-- No per-model attribute names. A later version could load smartctl's `drivedb.h`.
 - No self-test log, and no way to start a self-test (deliberately disallowed for now).
 - Standard SAT only. Bridges that need vendor commands, or only support ATA PASS-THROUGH (12), report that IDENTIFY failed.
 - No UAS task-management recovery. A timeout ends the session.

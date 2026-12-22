@@ -55,7 +55,7 @@ func assessed(_ change: (inout DriveReport) -> Void) -> DriveReport.Summary {
 
 func setRaw(_ r: inout DriveReport, _ id: Int, _ raw: UInt64) {
     if let i = r.attributes.firstIndex(where: { $0.id == id }) { r.attributes[i].raw = raw }
-    else { r.attributes.append(.init(id: id, name: "x", current: 100, worst: 100, threshold: 0, raw: raw, rawHex: "", prefailure: false)) }
+    else { r.attributes.append(.init(id: id, name: AttributeNames.name(UInt8(id)), current: 100, worst: 100, threshold: 0, raw: raw, rawHex: "", prefailure: false)) }
 }
 
 @Test func reallocatedSectorsMeanWatch() {

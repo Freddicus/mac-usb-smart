@@ -107,13 +107,15 @@ usage:
       --allow-raid-member   proceed even if the drive is in an AppleRAID set (its volume is
                             unmounted too; the set may need a replug afterwards)
       --no-unmount          refuse instead of unmounting mounted volumes
+      --drivedb FILE        attribute names from this smartmontools drivedb.h
+      --no-drivedb          use the built-in generic attribute names
       --verbose             trace every USB command and transfer to stderr
       --timeout SEC         per-transfer timeout (default 60)
       --transport T         auto (default: UAS if offered, else Bulk-Only), uas or bot
       --reconfigure         re-select the USB configuration after capture
       --skip-reset          Bulk-Only only: don't send the reset at start
 
-  usb-smart show DIR [--details | --json]
+  usb-smart show DIR [--details | --json] [--drivedb FILE | --no-drivedb]
       Report from a folder saved with --dump. No root or hardware needed.
 
 exit codes: 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage
@@ -157,6 +159,7 @@ struct ReadOptions {
     var transport = "auto"
     var format = OutputFormat.summary
     var unmount = true
+    var driveDB = DriveDBChoice.automatic
 }
 
 enum OutputFormat { case summary, details, json }
@@ -176,6 +179,10 @@ func parseReadOptions(_ args: ArraySlice<String>) -> ReadOptions {
         case "--details": o.format = .details
         case "--json": o.format = .json
         case "--no-unmount": o.unmount = false
+        case "--drivedb":
+            guard let f = it.next() else { fail("--drivedb needs a file", code: 2) }
+            o.driveDB = .file(f)
+        case "--no-drivedb": o.driveDB = .off
         case "--verbose", "-v": o.verbose = true
         case "--timeout":
             guard let v = it.next(), let t = Double(v), t > 0 else { fail("--timeout needs seconds") }
@@ -389,7 +396,7 @@ func cmdRead(_ o: ReadOptions) {
     restoreVolumes()
 
     if let d = o.dumpDir { save(pages, to: d) }
-    finish(DriveReport.build(transport: bot.name, pages: pages, problems: problems), o.format)
+    finish(DriveReport.build(transport: bot.name, pages: pages, problems: problems, names: DriveDBLoader.load(o.driveDB)), o.format)
 }
 
 /// Read everything the report needs. Failures are recorded, not fatal: a partial report
@@ -492,10 +499,16 @@ func finish(_ r: DriveReport, _ format: OutputFormat) -> Never {
 func cmdShow(_ args: ArraySlice<String>) {
     var format = OutputFormat.summary
     var dir: String? = nil
-    for a in args {
+    var choice = DriveDBChoice.automatic
+    var it = args.makeIterator()
+    while let a = it.next() {
         switch a {
         case "--details": format = .details
         case "--json": format = .json
+        case "--drivedb":
+            guard let f = it.next() else { fail("--drivedb needs a file", code: 2) }
+            choice = .file(f)
+        case "--no-drivedb": choice = .off
         default:
             if a.hasPrefix("-") { fail("unknown option \(a)\n\(usage)", code: 2) }
             dir = a
@@ -506,7 +519,7 @@ func cmdShow(_ args: ArraySlice<String>) {
     guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { fail("no such folder: \(dir)") }
     let pages = RawPages.load(directory: URL(fileURLWithPath: dir))
     guard pages.identify != nil || pages.smartData != nil else { fail("\(dir) has no identify.bin or smart-data.bin") }
-    finish(DriveReport.build(transport: nil, pages: pages), format)
+    finish(DriveReport.build(transport: nil, pages: pages, names: DriveDBLoader.load(choice)), format)
 }
 
 /// Progress and errors to stderr. Plain write(2), ignoring errors: FileHandle.write raises an

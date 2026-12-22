@@ -1,11 +1,23 @@
-// Generic SMART attribute names, matching smartctl's defaults where IDs are common.
-// Vendors reuse IDs with different meanings (and raw-value units); a later version
-// could load smartctl's drivedb.h for per-model names.
+// Generic SMART attribute names, used when smartmontools' drivedb.h isn't available.
+// Vendors reuse IDs with different meanings (and raw-value units); drivedb.h has the
+// per-model names (see DriveDB.swift).
 
 public enum AttributeNames {
     public static func name(_ id: UInt8) -> String {
         table[id] ?? "Unknown_Attribute"
     }
+
+    /// Raw formats for the few IDs where raw48 would mislead (as in smartctl's defaults).
+    static let formats: [UInt8: RawFormat] = [
+        3: .raw16Avg16, 5: .raw16Raw16, 9: .raw24Raw8, 190: .tempminmax, 194: .tempminmax, 196: .raw16Raw16,
+    ]
+
+    /// The generic table in the same shape as drivedb's DEFAULT entry.
+    public static let builtinDefaults: Presets.Parsed = {
+        var p = Presets.Parsed()
+        for (id, name) in table { p.byID[Int(id)] = AttributeDef(name: name, format: formats[id] ?? .raw48) }
+        return p
+    }()
 
     static let table: [UInt8: String] = [
         1: "Raw_Read_Error_Rate",

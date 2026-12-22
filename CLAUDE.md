@@ -27,6 +27,13 @@ swift test                    # Swift Testing; all of USBSmartCore, including re
 - **Don't commit or push unless asked.** Commit messages end with the `Co-Authored-By` line.
 - **Run a code review on non-trivial changes before calling them done,** then verify the fixes build and pass the tests.
 
+## smartmontools' drivedb.h (optional, runtime only)
+
+- **Never copy `drivedb.h`, or code from smartmontools, into this repo.** It's GPL. `DriveDB.swift` reimplements the format and smartctl's formatting rules. The test database in `DriveDBTests.swift` is our own text.
+- **Everything must work without it:** generic names, same verdict and exit code. Test that path with `--no-drivedb`, or run the binary under `sandbox-exec` denying reads of `/opt/homebrew/share/smartmontools`.
+- **Packaging:** the Homebrew formula should depend on smartmontools as *recommended*, so `--without-smartmontools` is possible. A tap allows that; homebrew-core doesn't allow options.
+- **The real file comments out its array declaration** (smartctl `#include`s it inside an array), so entries can sit at the top brace level.
+
 ## Hardware gotchas (learned the hard way)
 
 - **Capture resets the device on release** (`IOUSBHostDevice.destroy()`). macOS then re-attaches its drivers, and the BSD disk numbers change. `Volumes.swift` finds the volumes again by UUID.

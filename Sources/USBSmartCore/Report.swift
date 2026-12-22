@@ -60,6 +60,8 @@ public struct DriveReport: Codable, Equatable, Sendable {
     public var summary: Summary
     /// Things that went wrong while reading (failed commands, bad checksums).
     public var problems: [String] = []
+    /// Where attribute names and raw formats came from.
+    public var attributeNames = AttributeNamesInfo(source: "generic")
     /// True when the adapter answered nothing at all (a transport problem, not the drive).
     public var adapterSilent = false
     /// Integrity of what was read; a bad checksum means the verdict can't be trusted.
@@ -81,9 +83,29 @@ public struct DriveReport: Codable, Equatable, Sendable {
         public var smartSupported, smartEnabled: Bool
     }
 
+    public struct AttributeNamesInfo: Codable, Equatable, Sendable {
+        /// "drivedb" (smartmontools' database) or "generic" (built-in table).
+        public var source: String
+        public var databaseVersion: String?
+        public var databasePath: String?
+        /// The drivedb family that matched this drive, if any.
+        public var driveFamily: String?
+        /// The database's warning for this drive model/firmware, if any.
+        public var warning: String?
+        /// Why the generic table was used (e.g. smartmontools not installed).
+        public var note: String?
+    }
+
     public struct Attribute: Codable, Equatable, Sendable {
         public var id: Int
         public var name: String
+        /// Raw value formatted as smartctl would (drivedb format, or the generic default).
+        public var rawDisplay: String = ""
+        public var format: String = RawFormat.raw48.rawValue
+        /// True when the drive's own drivedb entry defines this attribute.
+        public var definedForDrive = false
+        /// The raw value in the drive entry's byte order (equals `raw` when it gives none).
+        public var orderedRaw: UInt64?
         public var current, worst: Int
         public var threshold: Int?
         public var raw: UInt64
@@ -129,7 +151,14 @@ public struct DriveReport: Codable, Equatable, Sendable {
 // MARK: - Building
 
 extension DriveReport {
-    public static func build(transport: String?, pages: RawPages, problems: [String] = []) -> DriveReport {
+    /// Where to get attribute names: smartmontools' database, or the built-in table.
+    public enum NameSource: Sendable {
+        case drivedb(DriveDB, path: String)
+        case generic(note: String?)
+    }
+
+    public static func build(transport: String?, pages: RawPages, problems: [String] = [],
+                             names: NameSource = .generic(note: nil)) -> DriveReport {
         var r = DriveReport(summary: Summary(verdict: "unknown"))
         r.transport = transport
         r.problems = problems
@@ -147,6 +176,19 @@ extension DriveReport {
             r.identifyChecksumValid = id.checksumValid
             if id.checksumValid == false { r.problems.append("IDENTIFY data has a bad checksum; values may be garbled") }
         }
+        let naming: AttributeNaming
+        switch names {
+        case .drivedb(let db, let path):
+            naming = id.map { AttributeNaming.forDrive(model: $0.model, firmware: $0.firmware, db: db) } ?? .generic
+            r.attributeNames = AttributeNamesInfo(source: naming.source.rawValue, databaseVersion: db.version, databasePath: path,
+                                                  driveFamily: naming.family, warning: naming.warning,
+                                                  note: naming.source == .generic ? "the database has no DEFAULT entry" : nil)
+        case .generic(let note):
+            naming = .generic
+            r.attributeNames = AttributeNamesInfo(source: "generic", note: note)
+        }
+        let rotation = id?.rotationRate ?? 0
+
         if let s = pages.returnStatusSense, let regs = Sense.ataRegisters(s) {
             switch Sense.health(from: regs) {
             case .passed: r.selfAssessment = "passed"
@@ -159,11 +201,17 @@ extension DriveReport {
             r.smartChecksumValid = smart.checksumValid
             if !smart.checksumValid { r.problems.append("SMART data has a bad checksum; values may be garbled") }
             r.attributes = smart.attributes.map { a in
-                Attribute(id: Int(a.id), name: AttributeNames.name(a.id), current: Int(a.current), worst: Int(a.worst),
-                          threshold: a.threshold.map(Int.init), raw: a.raw,
-                          rawHex: a.rawBytes.reversed().map { String(format: "%02x", $0) }.joined(),
-                          prefailure: a.isPrefailure,
-                          failed: a.failingNow ? "now" : a.failedInPast ? "past" : nil)
+                let def = naming.resolve(id: Int(a.id), rotationRate: rotation)
+                let bytes = RawAttributeBytes(raw: a.rawBytes, reserved: a.reserved, current: a.current, worst: a.worst)
+                return Attribute(id: Int(a.id), name: def.name,
+                                 rawDisplay: RawValue.format(bytes, format: def.format, byteOrder: def.byteOrder),
+                                 format: def.format.rawValue, definedForDrive: def.fromDriveEntry,
+                                 orderedRaw: def.byteOrder.map { RawValue.value(bytes, format: def.format, byteOrder: $0) },
+                                 current: Int(a.current), worst: Int(a.worst),
+                                 threshold: a.threshold.map(Int.init), raw: a.raw,
+                                 rawHex: a.rawBytes.reversed().map { String(format: "%02x", $0) }.joined(),
+                                 prefailure: a.isPrefailure,
+                                 failed: a.failingNow ? "now" : a.failedInPast ? "past" : nil)
             }
         }
         for page in pages.deviceStatistics.keys.sorted() {
@@ -182,6 +230,52 @@ extension DriveReport {
     }
 
     func attribute(_ id: Int) -> Attribute? { attributes.first { $0.id == id } }
+
+    // The verdict uses the same rules with or without drivedb. The database can only
+    // (a) say that a drive's own entry repurposes an ID, which then isn't checked, and
+    // (b) supply a byte order or a time unit that the generic table can't know.
+
+    /// The attribute with this ID unless the drive's own drivedb entry renames it to something
+    /// that matches none of `words` (vendors reuse IDs). Generic and DEFAULT names always pass.
+    func attribute(_ id: Int, meaning words: [String]) -> Attribute? {
+        guard let a = attribute(id) else { return nil }
+        // Case-sensitive: drivedb names are consistently capitalized, and short tokens like
+        // "_UE_" must not match inside unrelated words.
+        if a.definedForDrive && !words.contains(where: { a.name.contains($0) }) { return nil }
+        return a
+    }
+
+    /// A raw value read as a count: the low 32 bits (of the entry's byte order, if it gives one).
+    static func count(_ a: Attribute) -> UInt64 { (a.orderedRaw ?? a.raw) & 0xFFFF_FFFF }
+
+    /// Power-on hours from attribute 9. Only a drive's own entry can say the counter is in
+    /// minutes/seconds/half-minutes; otherwise the low 32 bits, as without drivedb.
+    static func hours(_ a: Attribute) -> UInt64? {
+        let v = a.orderedRaw ?? a.raw
+        guard a.definedForDrive else { return v & 0xFFFF_FFFF }
+        switch RawFormat(rawValue: a.format) ?? .raw48 {
+        case .min2hour: return ((v & 0xFFFF) + (((v >> 16) & 0xFFFF) << 16)) / 60
+        case .sec2hour: return v / 3600
+        case .halfmin2hour: return v / 120
+        case .msec24hour32, .raw24Raw8, .raw48: return v & 0xFFFF_FFFF
+        default: return nil
+        }
+    }
+
+    /// Temperature-type attributes: by ID (190/194, unless the drive's entry renamed them),
+    /// by format, or by name. Used to treat a threshold hit as "ran hot", never as failing.
+    func isTemperature(_ a: Attribute) -> Bool {
+        if a.format == RawFormat.tempminmax.rawValue || a.format == RawFormat.temp10x.rawValue { return true }
+        if a.name.contains("Temp") { return true }
+        return (a.id == 190 || a.id == 194) && !a.definedForDrive
+    }
+
+    /// Stricter, for the summary's reading: excludes things like "Drive_Temp_Warning" counts.
+    func isTemperatureReading(_ a: Attribute) -> Bool {
+        if a.format == RawFormat.tempminmax.rawValue || a.format == RawFormat.temp10x.rawValue { return true }
+        if a.name.contains("Temperature") { return true }
+        return (a.id == 190 || a.id == 194) && !a.definedForDrive
+    }
     func statistic(page: Int, offset: Int) -> UInt64? { statistics.first { $0.page == page && $0.offset == offset }?.value }
 
     static func assess(_ r: DriveReport) -> Summary {
@@ -189,21 +283,33 @@ extension DriveReport {
         let ssd = r.drive?.isSolidState == true
         let sectorSize = UInt64(r.drive?.logicalSectorSize ?? 512)
 
-        // Life used: the standard statistic, plus Crucial/Micron-style attribute 202 on SSDs.
+        // Life used: the standard statistic, plus an attribute whose raw value is "percent used"
+        // per the drive's own drivedb entry (or, without drivedb, Crucial/Micron's 202).
         if let v = r.statistic(page: 7, offset: 0x08) {
             s.lifeUsedSources.append(LifeSource(source: "Device Statistics", percent: Int(v)))
         }
+        // Crucial/Micron's 202 raw value is percent used whatever drivedb calls it
+        // (Perc_Rated_Life_Used, Percent_Lifetime_Remain, ...), so that rule doesn't depend on it.
         if ssd, r.isCrucialOrMicron, let a = r.attribute(202), a.raw <= 100 {
             s.lifeUsedSources.append(LifeSource(source: "attribute 202", percent: Int(a.raw)))
         }
+        let usedNames: Set<String> = ["Perc_Rated_Life_Used", "Percent_Lifetime_Used"]
+        for a in r.attributes where ssd && a.definedForDrive && usedNames.contains(a.name) && a.raw <= 100
+            && !(a.id == 202 && r.isCrucialOrMicron) {
+            s.lifeUsedSources.append(LifeSource(source: "attribute \(a.id)", percent: Int(a.raw)))
+        }
         s.lifeUsedPercent = s.lifeUsedSources.map(\.percent).max()
 
-        s.powerOnHours = r.statistic(page: 1, offset: 0x10) ?? r.attribute(9).map { $0.raw & 0xFFFF_FFFF }
-        s.powerCycles = r.statistic(page: 1, offset: 0x08) ?? r.attribute(12)?.raw
+        s.powerOnHours = r.statistic(page: 1, offset: 0x10) ?? r.attribute(9, meaning: ["Power_On"]).flatMap(DriveReport.hours)
+        s.powerCycles = r.statistic(page: 1, offset: 0x08) ?? r.attribute(12, meaning: ["Power_Cycle"]).map { $0.orderedRaw ?? $0.raw }
         s.bytesWritten = r.statistic(page: 1, offset: 0x18).map { $0.multipliedReportingOverflow(by: sectorSize).partialValue }
         s.bytesRead = r.statistic(page: 1, offset: 0x28).map { $0.multipliedReportingOverflow(by: sectorSize).partialValue }
-        if let t = (r.attribute(194) ?? r.attribute(190)).map({ Int($0.raw & 0xFF) }), (1...100).contains(t) {
-            s.temperatureCelsius = t
+        // 194 first, then 190 (as without drivedb), then any other temperature-type attribute.
+        let temps = [r.attribute(194), r.attribute(190)].compactMap { $0 }.filter(r.isTemperatureReading)
+            + r.attributes.filter { $0.id != 194 && $0.id != 190 && r.isTemperatureReading($0) }
+        if let a = temps.first {
+            let t = a.format == RawFormat.temp10x.rawValue ? Int(a.raw & 0xFFFF) / 10 : Int(Int8(bitPattern: UInt8(a.raw & 0xFF)))
+            if (1...100).contains(t) { s.temperatureCelsius = t }
         }
 
         var f: [Finding] = []
@@ -214,10 +320,9 @@ extension DriveReport {
         }
         // Like smartctl's overall health: only pre-failure attributes at threshold mean failing.
         // Temperature attributes "fail" when a drive merely ran hot, so they are only notes.
-        let temperatureIDs: Set<Int> = [190, 194]
         for a in r.attributes where a.failed != nil {
             let now = a.failed == "now"
-            if temperatureIDs.contains(a.id) {
+            if r.isTemperature(a) {
                 add("note", "\(a.name) (\(a.id)) \(now ? "is" : "was once") past its limit: the drive \(now ? "is running" : "ran") hot.", a.id)
             } else if a.prefailure {
                 add(now ? "failing" : "warning",
@@ -228,24 +333,35 @@ extension DriveReport {
                     "\(a.name) (\(a.id)) \(now ? "is" : "was once") at its threshold (an age/usage attribute, not a failure predictor).", a.id)
             }
         }
-        func count(_ id: Int) -> UInt64? { r.attribute(id).map { $0.raw & 0xFFFF_FFFF }.flatMap { $0 > 0 ? $0 : nil } }
-        if let n = count(5) {
+        // Counters checked only where the attribute's name says it means what we think.
+        func count(_ id: Int, _ words: String...) -> UInt64? {
+            guard let a = r.attribute(id, meaning: words) else { return nil }
+            let n = DriveReport.count(a)
+            return n > 0 ? n : nil
+        }
+        if let w = r.attributeNames.warning {
+            add("note", "smartmontools' database has a note for this drive: \(w)")
+        }
+        // Word lists cover the names drivedb.h gives these IDs when they keep their meaning.
+        if let n = count(5, "Realloc", "Retired", "Retried", "Bad_Bl") {
             add("warning", "\(n) reallocated sector\(n == 1 ? "" : "s"): the drive has replaced areas that went bad. Watch whether this grows.", 5)
         }
-        if let n = count(197) {
+        if let n = count(197, "Pending", "Unc", "Read_Failure") {
             add("warning", "\(n) sector\(n == 1 ? "" : "s") waiting to be reallocated (unreadable right now). Back up this drive.", 197)
         }
-        if let n = count(198) {
+        if let n = count(198, "Uncor", "Offline_Unc", "UErr", "UNC") {
             add("warning", "\(n) uncorrectable sector\(n == 1 ? "" : "s") found by the drive's offline scan. Back up this drive.", 198)
         }
-        if let n = count(187) ?? r.statistic(page: 4, offset: 0x08).flatMap({ $0 > 0 ? $0 : nil }) {
+        if let n = count(187, "Uncorr", "Unc_", "_UE_") ?? r.statistic(page: 4, offset: 0x08).flatMap({ $0 > 0 ? $0 : nil }) {
             add("warning", "\(n) read error\(n == 1 ? "" : "s") the drive could not correct.", 187)
         }
-        if let n = count(199) {
+        if let n = count(199, "CRC") {
             add("note", "\(n) USB/SATA link error\(n == 1 ? "" : "s") (CRC). Usually a cable or adapter problem, not the drive.", 199)
         }
         if ssd {
-            let fails = [171, 172, 181, 182].compactMap { id in count(id).map { (id, $0) } }
+            let fails = [171, 172, 181, 182].compactMap { id in r.attribute(id, meaning: ["Fail"]).flatMap { a in
+                    r.attributeNames.source == "drivedb" && !a.name.contains("Fail") ? nil : Optional(DriveReport.count(a))
+                }.flatMap { $0 > 0 ? (id, $0) : nil } }
                 .filter { $0.1 < 1_000_000 }   // larger raw values are vendor-packed, not counts
             if let (id, n) = fails.first {
                 add("note", "\(n) flash program/erase failure\(n == 1 ? "" : "s"): blocks the drive retired. Normal in small numbers; worth watching if it climbs.", id)
@@ -365,12 +481,18 @@ extension DriveReport {
                 let thresh = a.threshold.map { String(format: "%03d", $0) } ?? "---"
                 let fail = a.failed == "now" ? "NOW" : a.failed == "past" ? "Past" : "-"
                 // Temperatures: just the current reading, as smartctl prints it.
-                let raw = (a.id == 190 || a.id == 194) ? "\(a.raw & 0xFF)" : "\(a.raw)"
+                let raw = a.rawDisplay.isEmpty ? "\(a.raw)" : a.rawDisplay
                 lines.append(String(format: "%3d %@ %03d   %03d   %@    %@  %@", a.id,
                                     a.name.padding(toLength: 24, withPad: " ", startingAt: 0),
                                     a.current, a.worst, thresh, fail.padding(toLength: 6, withPad: " ", startingAt: 0), raw))
             }
-            lines.append("Attribute names are generic; vendors reuse some IDs with other meanings and units.")
+            let n = attributeNames
+            if n.source == "drivedb" {
+                lines.append("Names: smartmontools drivedb \(n.databaseVersion ?? "")"
+                             + (n.driveFamily.map { " (\($0))" } ?? " (no entry for this model; defaults)"))
+            } else {
+                lines.append("Names: generic\(n.note.map { " (\($0))" } ?? ""); vendors reuse some IDs with other meanings and units.")
+            }
         }
         if !statistics.isEmpty {
             lines.append("")
