@@ -1,0 +1,24 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:usb-smart}",
+            "name": "Debug usb-smart",
+            "target": "usb-smart",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug usb-smart"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:usb-smart}",
+            "name": "Release usb-smart",
+            "target": "usb-smart",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release usb-smart"
+        }
+    ]
+}

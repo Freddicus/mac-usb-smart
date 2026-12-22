@@ -1,0 +1,6 @@
+.build/
+.swiftpm/
+capture-test
+*.bin
+!Tests/USBSmartCoreTests/Fixtures/**/*.bin
+.DS_Store
