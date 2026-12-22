@@ -1,14 +1,14 @@
-# usb-smart
+# mac-usb-smart
 
 A Swift command-line tool for macOS. It reads SMART health data from SATA drives in USB adapters by capturing the USB device and speaking UAS or Bulk-Only to it directly. The README covers the design, with diagrams; read it first.
 
 ## Build, test, run
 
 ```sh
-swift build -c release        # binary: .build/release/usb-smart
-swift test                    # Swift Testing; all of USBSmartCore, including real-drive fixtures
-.build/release/usb-smart list
-.build/release/usb-smart show Tests/USBSmartCoreTests/Fixtures/crucial-m4 [--details | --json]
+swift build -c release        # binary: .build/release/macsmart
+swift test                    # Swift Testing; all of MacSmartCore, including real-drive fixtures
+.build/release/macsmart list
+.build/release/macsmart show Tests/MacSmartCoreTests/Fixtures/crucial-m4 [--details | --json]
 ```
 
 - **`read` needs root, and Claude can't run sudo.** Ask the user to run it, typing `! <command>` so the output lands in the conversation. Give the exact command, including `cd ~/git-projects/usb-smart &&`.
@@ -19,10 +19,10 @@ swift test                    # Swift Testing; all of USBSmartCore, including re
 
 - **Read-only, always.** The tool exists to inspect drives that may hold the only copy of someone's data.
   - Never add a data-out path, or a command that writes, erases, changes settings or starts self-tests, without the user explicitly asking.
-  - Every CDB goes through `ReadOnlyPolicy.check` (`Sources/USBSmartCore/Commands.swift`). A new command needs a policy entry and a refusal test for its dangerous neighbours.
+  - Every CDB goes through `ReadOnlyPolicy.check` (`Sources/MacSmartCore/Commands.swift`). A new command needs a policy entry and a refusal test for its dangerous neighbours.
   - UAS never opens the data-out pipe.
 - **Swift only** for anything that stays in the repo. No Python, not even for scripts. Throwaway helpers outside the repo can be anything.
-- **Keep `USBSmartCore` pure.** No IOKit and no hardware access, only bytes in and values out. Anything new there gets tests. IOKit and IOUSBHost code lives in `Sources/usb-smart`.
+- **Keep `MacSmartCore` pure.** No IOKit and no hardware access, only bytes in and values out. Anything new there gets tests. IOKit and IOUSBHost code lives in `Sources/macsmart`.
 - **Hardware findings go in the README's "Hardware results" table,** with the date, adapter USB ID, drive, transport and outcome. When a new drive works, add its `--dump` pages as a fixture with a test, like `RealDriveTests.swift`.
 - **Don't commit or push unless asked.** Commit messages end with the `Co-Authored-By` line.
 - **Run a code review on non-trivial changes before calling them done,** then verify the fixes build and pass the tests.
@@ -55,13 +55,12 @@ swift test                    # Swift Testing; all of USBSmartCore, including re
 - **Two Insignia NS-PACS2B25(-C) adapters** (`6655:a578`, UAS + Bulk-Only):
   - USB serial `ADAPTERSERIAL001`: Crucial m4 256 GB.
   - USB serial `ADAPTERSERIAL002`: Transcend SSD220S 480 GB.
-- **Both drives form the AppleRAID span "Jam Pool".** `read --allow-raid-member` unmounts it. Whether the set survives the capture without a replug is still being tested.
+- **Both drives form the AppleRAID span "Jam Pool".** `read --allow-raid-member` unmounts it. `read` holds the other drive so the set comes back without a replug (verified 2026-12-22).
 - **A Realtek USB3 card reader** (`0bda:0306`) is the Bulk-Only control.
 - **Reference `smartctl` output** from Linux is in `~/drive-inventory/smart-*.txt`.
 
 ## Before publishing
 
-- Blank out the drive serials in `Tests/USBSmartCoreTests/Fixtures/*/identify.bin` and update the tests.
+- Blank out the drive serials in `Tests/MacSmartCoreTests/Fixtures/*/identify.bin` and update the tests.
 - Remove the test-rig section above.
-- Pick a name distinct from JoeMatt/usbsmart.
 - Choose a license.

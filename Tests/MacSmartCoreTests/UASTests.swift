@@ -1,5 +1,5 @@
 import Testing
-@testable import USBSmartCore
+@testable import MacSmartCore
 
 // MARK: - Descriptor fixtures shaped like the Insignia NS-PACS2B25(-C)
 

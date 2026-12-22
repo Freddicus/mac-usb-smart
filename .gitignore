@@ -2,5 +2,5 @@
 .swiftpm/
 capture-test
 *.bin
-!Tests/USBSmartCoreTests/Fixtures/**/*.bin
+!Tests/MacSmartCoreTests/Fixtures/**/*.bin
 .DS_Store

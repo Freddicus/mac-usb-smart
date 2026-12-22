@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import USBSmartCore
+@testable import MacSmartCore
 
 // Raw pages read from a real Crucial m4 over UAS through an Insignia NS-PACS2B25(-C)
 // on 2026-12-22. Expected values come from smartctl on the Pi, which read the same drive

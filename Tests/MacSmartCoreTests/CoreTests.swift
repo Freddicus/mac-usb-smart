@@ -1,5 +1,5 @@
 import Testing
-@testable import USBSmartCore
+@testable import MacSmartCore
 
 // MARK: - CDB construction
 

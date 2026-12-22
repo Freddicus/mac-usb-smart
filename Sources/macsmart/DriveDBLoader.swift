@@ -2,7 +2,7 @@
 // uses generic attribute names and says so. Never fatal unless the user named a file.
 
 import Foundation
-import USBSmartCore
+import MacSmartCore
 
 enum DriveDBChoice: Equatable {
     case automatic

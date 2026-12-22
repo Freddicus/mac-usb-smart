@@ -1,9 +1,9 @@
-# usb-smart
+# mac-usb-smart
 
 Read SMART health data from a SATA drive in a USB adapter on macOS. `smartctl` can't do this on a Mac, because Apple's USB storage drivers don't pass ATA commands through.
 
 ```
-$ sudo usb-smart read
+$ sudo macsmart read
 M4-CT256M4SSD2  256 GB SSD
 via Insignia NS-PACS2B25(-C), UAS (USB 3 streams)
 
@@ -23,13 +23,13 @@ Temperature:        not reported
 
 ```sh
 swift build -c release
-.build/release/usb-smart list                    # adapters, USB serials, locations, disks
-sudo .build/release/usb-smart read               # the only adapter connected
-sudo .build/release/usb-smart read <USB serial>  # or --location 0x00200000
-sudo .build/release/usb-smart read --details     # every attribute and statistic
-sudo .build/release/usb-smart read --json        # for scripts
-sudo .build/release/usb-smart read --dump ~/m4   # also save the raw pages
-.build/release/usb-smart show ~/m4               # report from saved pages, no root
+.build/release/macsmart list                    # adapters, USB serials, locations, disks
+sudo .build/release/macsmart read               # the only adapter connected
+sudo .build/release/macsmart read <USB serial>  # or --location 0x00200000
+sudo .build/release/macsmart read --details     # every attribute and statistic
+sudo .build/release/macsmart read --json        # for scripts
+sudo .build/release/macsmart read --dump ~/m4   # also save the raw pages
+.build/release/macsmart show ~/m4               # report from saved pages, no root
 ```
 
 **What happens to your volumes:** `read` unmounts the drive's volumes first, the same polite unmount Finder's Eject does. While the tool runs, the drive is gone from macOS. Afterwards, the tool waits for the volumes to come back and mounts any that macOS didn't. Use `--no-unmount` to refuse instead. Ctrl-C, or closing the terminal, at any point still puts the volumes back.
@@ -45,7 +45,7 @@ sudo .build/release/usb-smart read --dump ~/m4   # also save the raw pages
 
 ## Why a Mac needs this
 
-On Linux, `smartctl` sends ATA commands through the kernel's SCSI layer, which hands them on to the adapter. On macOS, the USB storage drivers have no pass-through path, so nothing above them can reach the drive. usb-smart steps around those drivers. It borrows the whole USB device for a few seconds and speaks the adapter's protocol itself.
+On Linux, `smartctl` sends ATA commands through the kernel's SCSI layer, which hands them on to the adapter. On macOS, the USB storage drivers have no pass-through path, so nothing above them can reach the drive. macsmart steps around those drivers. It borrows the whole USB device for a few seconds and speaks the adapter's protocol itself.
 
 ```mermaid
 flowchart TB
@@ -57,9 +57,9 @@ flowchart TB
         ms --> usb1["USB adapter"]
         smartctl["smartctl"] -. "no ATA pass-through" .-> scsi
     end
-    subgraph ours["usb-smart (while it runs)"]
+    subgraph ours["macsmart (while it runs)"]
         direction TB
-        tool["usb-smart (root)"] --> cap["IOUSBHostDevice<br/>with deviceCapture"]
+        tool["macsmart (root)"] --> cap["IOUSBHostDevice<br/>with deviceCapture"]
         cap --> usb2["USB adapter"]
         usb2 --> bridge["USB-to-SATA bridge chip"]
         bridge -- "SAT: ATA PASS-THROUGH (16)" --> drive[("SATA drive")]
@@ -73,7 +73,7 @@ Capturing needs only root; no entitlement or kernel extension is involved (see t
 ```mermaid
 sequenceDiagram
     autonumber
-    participant U as usb-smart
+    participant U as macsmart
     participant M as macOS
     participant A as Adapter (bridge)
     participant D as Drive
@@ -121,7 +121,7 @@ flowchart LR
 
   ```mermaid
   sequenceDiagram
-      participant H as usb-smart
+      participant H as macsmart
       participant C as Command pipe
       participant S as Status pipe (stream tag)
       participant I as Data-in pipe (stream tag)
@@ -171,7 +171,7 @@ flowchart TD
 
 ## Attribute names (optional smartmontools)
 
-SMART attribute IDs mean different things on different drives. When smartmontools is installed, usb-smart reads its drive database (`drivedb.h`) at runtime. It then shows the same names and raw-value formats as `smartctl`. For example, on a Crucial m4, 181 is `Non4k_Aligned_Access`, shown as three counters (`2476 1404 1072`). Without the database it would be one big number.
+SMART attribute IDs mean different things on different drives. When smartmontools is installed, macsmart reads its drive database (`drivedb.h`) at runtime. It then shows the same names and raw-value formats as `smartctl`. For example, on a Crucial m4, 181 is `Non4k_Aligned_Access`, shown as three counters (`2476 1404 1072`). Without the database it would be one big number.
 
 | | With smartmontools | Without |
 |---|---|---|
@@ -184,14 +184,14 @@ SMART attribute IDs mean different things on different drives. When smartmontool
 - **`--drivedb FILE`** uses a specific file. It's an error if that file can't be read.
 - **`--no-drivedb`** forces the generic names.
 - **`--details` and `--json`** say which source was used (`attributeNames` in JSON).
-- **Missing or unreadable database:** usb-smart notes it and carries on with generic names. It never fails because smartmontools is absent.
+- **Missing or unreadable database:** macsmart notes it and carries on with generic names. It never fails because smartmontools is absent.
 - **Why it's loaded at runtime instead of bundled:** `drivedb.h` is GPL. This also means `update-smart-drivedb` keeps it current.
 
 ## Code layout
 
 ```mermaid
 flowchart TB
-    subgraph cli["usb-smart (executable: IOKit, IOUSBHost)"]
+    subgraph cli["macsmart (executable: IOKit, IOUSBHost)"]
         main["main.swift<br/>CLI: list, read, show"]
         reg["Registry.swift<br/>find adapters, disks, safety"]
         vol["Volumes.swift<br/>unmount / remount<br/>(Disk Arbitration)"]
@@ -199,7 +199,7 @@ flowchart TB
         botT["BOTTransport.swift"]
         uasT["UASTransport.swift"]
     end
-    subgraph core["USBSmartCore (pure Swift, unit tested)"]
+    subgraph core["MacSmartCore (pure Swift, unit tested)"]
         cmds["Commands.swift<br/>CDBs + ReadOnlyPolicy"]
         botC["BOT.swift<br/>CBW / CSW"]
         uasC["UAS.swift<br/>IUs"]
@@ -216,8 +216,8 @@ flowchart TB
     rep --> pars & names
 ```
 
-- `USBSmartCore` never touches hardware. Everything in it is tested with `swift test`, including fixtures read from real drives (`Tests/USBSmartCoreTests/Fixtures`).
-- `usb-smart show DIR` renders a report from a `--dump` folder. Use it to work on the report without root or hardware.
+- `MacSmartCore` never touches hardware. Everything in it is tested with `swift test`, including fixtures read from real drives (`Tests/MacSmartCoreTests/Fixtures`).
+- `macsmart show DIR` renders a report from a `--dump` folder. Use it to work on the report without root or hardware.
 
 ## Hardware results
 
@@ -237,7 +237,7 @@ Not yet tested: other bridge chips (ASMedia, JMicron, VIA, Realtek SATA), the US
 - **What it's good at:** the disk stays mounted, no root is needed, and it works through Apple's own UAS driver (verified on one Seagate UAS bridge).
 - **What it costs:** installing and approving a system extension. Its driver also matches exact USB IDs, so a new adapter needs a catalog entry and a rebuild.
 
-usb-smart needs only `sudo` and nothing installed. The price is that the drive is briefly taken away from macOS.
+macsmart needs only `sudo` and nothing installed. The price is that the drive is briefly taken away from macOS.
 
 **References:**
 - UAS: the INCITS 471 spec; Linux `drivers/usb/storage/uas.c`, `uas-detect.h` and `include/linux/usb/uas.h`; SeaBIOS `src/hw/usb-uas.c`.
@@ -249,4 +249,4 @@ usb-smart needs only `sudo` and nothing installed. The price is that the drive i
 - Standard SAT only. Bridges that need vendor commands, or only support ATA PASS-THROUGH (12), report that IDENTIFY failed.
 - No UAS task-management recovery. A timeout ends the session.
 - AppleRAID sets: holding every member brings the set back without a replug (verified on a two-drive span). If a member is on something other than a USB adapter, `read` refuses.
-- Before publishing: blank out the drive serial numbers in the test fixtures, and pick a name that isn't confused with USBSmart.
+- Before publishing: blank out the drive serial numbers in the test fixtures.

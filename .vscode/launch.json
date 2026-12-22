@@ -4,21 +4,21 @@
             "type": "swift",
             "request": "launch",
             "args": [],
-            "cwd": "${workspaceFolder:usb-smart}",
-            "name": "Debug usb-smart",
-            "target": "usb-smart",
+            "cwd": "${workspaceFolder}",
+            "name": "Debug macsmart",
+            "target": "macsmart",
             "configuration": "debug",
-            "preLaunchTask": "swift: Build Debug usb-smart"
+            "preLaunchTask": "swift: Build Debug macsmart"
         },
         {
             "type": "swift",
             "request": "launch",
             "args": [],
-            "cwd": "${workspaceFolder:usb-smart}",
-            "name": "Release usb-smart",
-            "target": "usb-smart",
+            "cwd": "${workspaceFolder}",
+            "name": "Release macsmart",
+            "target": "macsmart",
             "configuration": "release",
-            "preLaunchTask": "swift: Build Release usb-smart"
+            "preLaunchTask": "swift: Build Release macsmart"
         }
     ]
 }

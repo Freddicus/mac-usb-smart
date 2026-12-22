@@ -15,7 +15,7 @@
 import Foundation
 import IOKit
 import IOUSBHost
-import USBSmartCore
+import MacSmartCore
 
 /// One asynchronous transfer and its completion.
 private final class PendingIO {

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import USBSmartCore
+@testable import MacSmartCore
 
 // How drivedb names feed the verdict. The rule: the same checks run with or without drivedb;
 // the database can only say a drive's own entry repurposes an ID, or give a byte order or unit.

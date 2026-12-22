@@ -6,7 +6,7 @@
 import Foundation
 import IOKit
 import IOUSBHost
-import USBSmartCore
+import MacSmartCore
 
 struct BOTOptions {
     /// Skip the Bulk-Only Mass Storage Reset at start.

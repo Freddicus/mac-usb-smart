@@ -5,7 +5,7 @@
 import Foundation
 import IOKit
 import IOUSBHost
-import USBSmartCore
+import MacSmartCore
 
 enum TransportError: Error, CustomStringConvertible {
     case notRoot

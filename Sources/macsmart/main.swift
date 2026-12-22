@@ -1,21 +1,21 @@
-// usb-smart: read SMART health data from a SATA drive in a USB adapter on macOS,
+// macsmart: read SMART health data from a SATA drive in a USB adapter on macOS,
 // which smartctl can't do because Apple's USB storage driver has no ATA pass-through.
 //
-//   usb-smart list
-//   sudo usb-smart read [<USB serial> | --location 0xLOCATION] [--details | --json] [--dump DIR]
+//   macsmart list
+//   sudo macsmart read [<USB serial> | --location 0xLOCATION] [--details | --json] [--dump DIR]
 //
-//   usb-smart show <dump folder>
+//   macsmart show <dump folder>
 //
 // Read-only: only TEST UNIT READY, INQUIRY, REQUEST SENSE, IDENTIFY DEVICE,
 // SMART READ DATA/THRESHOLDS/RETURN STATUS and READ LOG EXT are ever sent.
 
 import Foundation
 import IOKit
-import USBSmartCore
+import MacSmartCore
 
 func fail(_ msg: String, code: Int32 = 1) -> Never {
     releaseHeldAdapters()
-    status("usb-smart: " + msg)
+    status("macsmart: " + msg)
     restoreVolumes()
     exit(code)
 }
@@ -92,10 +92,10 @@ func exitIfCancelled(releasing adapter: CapturedAdapter? = nil) {
 
 let usage = """
 usage:
-  usb-smart list
+  macsmart list
       Show USB storage adapters, their USB serial numbers and the disks on them.
 
-  sudo usb-smart read [<USB serial> | --location 0xLOCATION] [options]
+  sudo macsmart read [<USB serial> | --location 0xLOCATION] [options]
       Capture the adapter, read the drive's SMART data, then hand the adapter back to macOS.
       Its volumes are unmounted first (never forced; a busy volume stops the read) and
       mounted again afterwards.
@@ -115,7 +115,7 @@ usage:
       --reconfigure         re-select the USB configuration after capture
       --skip-reset          Bulk-Only only: don't send the reset at start
 
-  usb-smart show DIR [--details | --json] [--drivedb FILE | --no-drivedb]
+  macsmart show DIR [--details | --json] [--drivedb FILE | --no-drivedb]
       Report from a folder saved with --dump. No root or hardware needed.
 
 exit codes: 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage
@@ -206,7 +206,7 @@ func parseReadOptions(_ args: ArraySlice<String>) -> ReadOptions {
         let all = massStorageAdapters()
         guard all.count == 1 else {
             fail(all.isEmpty ? "no USB storage adapters found"
-                 : "\(all.count) adapters connected; name one by serial or --location (see `usb-smart list`)", code: 2)
+                 : "\(all.count) adapters connected; name one by serial or --location (see `macsmart list`)", code: 2)
         }
         o.location = Int(all[0].locationID)
     }
@@ -346,8 +346,8 @@ func cmdRead(_ o: ReadOptions) {
     guard getuid() == 0 else { fail("needs root to capture the adapter: run with sudo") }
     let service: io_service_t
     switch findUSBDevice(serial: o.serial.isEmpty ? nil : o.serial, location: o.location) {
-    case .none: fail("no USB device matches (see `usb-smart list`)")
-    case .ambiguous(let n): fail("\(n) USB devices share serial \(o.serial); pick one with --location (see `usb-smart list`)")
+    case .none: fail("no USB device matches (see `macsmart list`)")
+    case .ambiguous(let n): fail("\(n) USB devices share serial \(o.serial); pick one with --location (see `macsmart list`)")
     case .found(let s): service = s
     }
     defer { IOObjectRelease(service) }

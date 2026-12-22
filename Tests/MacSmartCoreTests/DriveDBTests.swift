@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import USBSmartCore
+@testable import MacSmartCore
 
 // A small database in drivedb.h's format, written for these tests (not copied from
 // smartmontools). It reproduces the file's quirks: the array declaration commented out,

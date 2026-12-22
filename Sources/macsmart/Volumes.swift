@@ -20,7 +20,7 @@ private final class DAResult {
 
 final class VolumeManager {
     private let session: DASession
-    private let queue = DispatchQueue(label: "usb-smart.diskarbitration")
+    private let queue = DispatchQueue(label: "macsmart.diskarbitration")
 
     init?() {
         guard let s = DASessionCreate(kCFAllocatorDefault) else { return nil }

@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import USBSmartCore
+@testable import MacSmartCore
 
 func pages(_ drive: String) -> RawPages {
     let url = Bundle.module.url(forResource: "Fixtures/\(drive)", withExtension: nil)!
