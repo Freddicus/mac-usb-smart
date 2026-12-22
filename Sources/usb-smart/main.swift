@@ -14,8 +14,80 @@ import IOKit
 import USBSmartCore
 
 func fail(_ msg: String, code: Int32 = 1) -> Never {
-    FileHandle.standardError.write(Data(("usb-smart: " + msg + "\n").utf8))
+    releaseHeldAdapters()
+    status("usb-smart: " + msg)
+    restoreVolumes()
     exit(code)
+}
+
+// Other members of the drive's AppleRAID set, held (captured, no I/O) during the read so
+// the whole set goes away and comes back together, like a replug of every drive. Pulling
+// just one member makes AppleRAID mark it Failed and leaves the set offline.
+var heldAdapters: [CapturedAdapter] = []
+
+func releaseHeldAdapters() {
+    for a in heldAdapters { a.close() }
+    heldAdapters = []
+}
+
+// Volumes `read` unmounted, to bring back on every way out (success, error, Ctrl-C).
+var unmountedVolumes: [Volume] = []
+var volumeManager: VolumeManager?
+var raidInvolved = false
+
+func restoreVolumes() {
+    guard !unmountedVolumes.isEmpty, let vm = volumeManager else { return }
+    let vs = unmountedVolumes
+    unmountedVolumes = []
+    status("Waiting for " + vs.map(\.name).joined(separator: ", ") + " to come back...")
+    let missing = vm.restore(vs) { status("  " + $0) }
+    for v in missing {
+        status(raidInvolved
+               ? "  \(v.name) did not come back. Unplug and replug all of the AppleRAID set's drives."
+               : "  \(v.name) did not come back. Mount it in Disk Utility, or unplug and replug the drive.")
+    }
+}
+
+/// Ctrl-C, SIGTERM and SIGHUP (terminal closed) only set this flag and abort the transfer
+/// in flight; the main thread checks it, releases everything, remounts, and exits.
+final class Cancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _cancelled = false
+    private var interrupters: [() -> Void] = []
+    var cancelled: Bool { lock.withLock { _cancelled } }
+    func cancel() {
+        let fs: [() -> Void] = lock.withLock { _cancelled = true; return interrupters }
+        for f in fs { f() }
+    }
+    /// Register something to interrupt (abort its transfers) when a signal arrives.
+    func track(_ interrupt: @escaping () -> Void) {
+        let already: Bool = lock.withLock { interrupters.append(interrupt); return _cancelled }
+        if already { interrupt() }
+    }
+}
+let cancellation = Cancellation()
+var signalSources: [DispatchSourceSignal] = []
+
+func installSignalHandlers() {
+    // A closed terminal or dead pipe must not kill us mid-cleanup.
+    signal(SIGPIPE, SIG_IGN)
+    for sig in [SIGINT, SIGTERM, SIGHUP] {
+        signal(sig, SIG_IGN)
+        let src = DispatchSource.makeSignalSource(signal: sig, queue: .global())
+        src.setEventHandler { cancellation.cancel() }
+        src.resume()
+        signalSources.append(src)
+    }
+}
+
+/// Called between steps: if a signal arrived, undo everything and exit.
+func exitIfCancelled(releasing adapter: CapturedAdapter? = nil) {
+    guard cancellation.cancelled else { return }
+    adapter?.close()
+    releaseHeldAdapters()
+    status("interrupted; putting things back")
+    restoreVolumes()
+    exit(130)
 }
 
 let usage = """
@@ -25,14 +97,16 @@ usage:
 
   sudo usb-smart read [<USB serial> | --location 0xLOCATION] [options]
       Capture the adapter, read the drive's SMART data, then hand the adapter back to macOS.
-      The drive disappears from macOS while this runs, so nothing on it may be mounted.
+      Its volumes are unmounted first (never forced; a busy volume stops the read) and
+      mounted again afterwards.
       With one adapter connected, no serial is needed. Otherwise pick it by USB serial, or by
       USB location (from `list`) when serials are missing or shared.
       --details             every attribute and statistic, not just the summary
       --json                machine-readable report on stdout
       --dump DIR            also save the raw pages to DIR (see `show`)
-      --allow-raid-member   proceed even if the drive is in an AppleRAID set (unmount the
-                            set first; the set may need a replug afterwards)
+      --allow-raid-member   proceed even if the drive is in an AppleRAID set (its volume is
+                            unmounted too; the set may need a replug afterwards)
+      --no-unmount          refuse instead of unmounting mounted volumes
       --verbose             trace every USB command and transfer to stderr
       --timeout SEC         per-transfer timeout (default 60)
       --transport T         auto (default: UAS if offered, else Bulk-Only), uas or bot
@@ -61,7 +135,7 @@ func cmdList() {
             if d.isVirtual {
                 notes.append("virtual disk stacked on this drive")
             } else if a.disks.contains(where: { $0.bsdName.hasPrefix(d.bsdName + "s") && $0.isRAIDSlice }) {
-                notes.append("AppleRAID member")
+                notes.append("AppleRAID member" + (a.raidSets.isEmpty ? "" : ", set " + a.raidSets.sorted().map { String($0.prefix(8)) }.joined(separator: ", ")))
             }
             let m = a.disks.filter { mounted.contains($0.bsdName) && ($0.bsdName == d.bsdName || $0.bsdName.hasPrefix(d.bsdName + "s")) }
             if !m.isEmpty { notes.append("mounted: " + m.map(\.bsdName).joined(separator: ", ")) }
@@ -82,6 +156,7 @@ struct ReadOptions {
     var bot = BOTOptions()
     var transport = "auto"
     var format = OutputFormat.summary
+    var unmount = true
 }
 
 enum OutputFormat { case summary, details, json }
@@ -100,6 +175,7 @@ func parseReadOptions(_ args: ArraySlice<String>) -> ReadOptions {
         case "--allow-raid-member": o.allowRAID = true
         case "--details": o.format = .details
         case "--json": o.format = .json
+        case "--no-unmount": o.unmount = false
         case "--verbose", "-v": o.verbose = true
         case "--timeout":
             guard let v = it.next(), let t = Double(v), t > 0 else { fail("--timeout needs seconds") }
@@ -130,20 +206,125 @@ func parseReadOptions(_ args: ArraySlice<String>) -> ReadOptions {
     return o
 }
 
-/// Refuse to yank a drive macOS is using.
-func safetyCheck(service: io_service_t, allowRAID: Bool) {
+/// Refuse RAID members unless allowed, then unmount whatever is mounted on the drive
+/// (or refuse, with --no-unmount). Never forces an unmount.
+@discardableResult
+func prepareDrive(service: io_service_t, _ o: ReadOptions) -> [AdapterInfo] {
     let ds = disks(under: service)
-    let mounted = mountedBSDNames()
-    let busy = ds.filter { mounted.contains($0.bsdName) }.map(\.bsdName)
-    if !busy.isEmpty {
-        fail("refusing: \(busy.joined(separator: ", ")) is mounted. Eject it first (diskutil eject ...).")
-    }
-    if (ds.contains(where: \.isRAIDSlice) || hasAppleRAIDObjects(under: service)) && !allowRAID {
+    if (ds.contains(where: \.isRAIDSlice) || hasAppleRAIDObjects(under: service)) && !o.allowRAID {
         fail("""
         refusing: this drive is a member of an AppleRAID set (\(ds.map(\.bsdName).joined(separator: ", "))).
-        Capturing one member marks it Failed and takes the set offline until both drives are replugged.
-        Eject every member of the set, then rerun with --allow-raid-member.
+        Reading it unmounts the set's volume, and capturing one member can take the set offline
+        until all of its drives are replugged. Rerun with --allow-raid-member to go ahead.
         """)
+    }
+    guard let vm = VolumeManager() else { fail("could not start a Disk Arbitration session") }
+    volumeManager = vm
+    // The other members of the drive's AppleRAID set(s), on other USB adapters. Follow the
+    // chain (a sibling may belong to further sets), then check that every member of every set
+    // involved is on an adapter we can hold; otherwise the set would be torn apart.
+    let myLocation = registryProperty(service, "locationID") as? Int
+    var sets = raidSetUUIDs(under: service)
+    var members = raidMemberUUIDs(under: service)
+    var siblings: [AdapterInfo] = []
+    if !sets.isEmpty {
+        let all = massStorageAdapters().filter { $0.locationID != myLocation }
+        var grew = true
+        while grew {
+            grew = false
+            for a in all where !siblings.contains(where: { $0.locationID == a.locationID }) && !a.raidSets.isDisjoint(with: sets) {
+                siblings.append(a)
+                sets.formUnion(a.raidSets)
+                members.formUnion(a.raidMembers)
+                grew = true
+            }
+        }
+        for set in sets {
+            guard let expected = raidSetMemberList(set) else {
+                status("note: could not read AppleRAID set \(set.prefix(8))'s member list; holding the members found on USB")
+                continue
+            }
+            let missing = expected.subtracting(members)
+            if !missing.isEmpty {
+                fail("""
+                refusing: AppleRAID set \(set.prefix(8)) has \(missing.count) member(s) that are not on a USB adapter this tool \
+                can hold (internal, Thunderbolt or disconnected). Reading this drive would take the set offline.
+                """)
+            }
+        }
+    }
+    let mySets = sets
+    let siblingDisks = siblings.flatMap { $0.disks.map(\.bsdName) }
+    let mounted = vm.mountedVolumes(Array(Set(ds.map(\.bsdName) + siblingDisks)))
+    if !mounted.isEmpty && !o.unmount {
+        fail("refusing: \(mounted.map { "\($0.name) (\($0.bsdName))" }.joined(separator: ", ")) is mounted (--no-unmount)")
+    }
+    raidInvolved = !mySets.isEmpty
+    for v in mounted {
+        exitIfCancelled()
+        status("Unmounting \(v.name) (\(v.mountPoint))...")
+        switch vm.unmount(v, cancelled: { cancellation.cancelled }) {
+        case .unmounted:
+            unmountedVolumes.append(v)
+        case .refused(let e):
+            fail("could not unmount \(v.name): \(e). Close anything using it and try again.")
+        case .unfinished(let why):
+            // Disk Arbitration may still finish it later; restore treats a mounted volume as back.
+            unmountedVolumes.append(v)
+            exitIfCancelled()
+            fail("could not unmount \(v.name): \(why)")
+        }
+    }
+    return siblings
+}
+
+func holdSiblings(_ siblings: [AdapterInfo], alongside bot: Transport) {
+    for s in siblings {
+        guard case .found(let svc) = findUSBDevice(serial: nil, location: s.locationID) else {
+            bot.close()
+            fail(String(format: "could not find the set's other drive at location 0x%08x", s.locationID))
+        }
+        defer { IOObjectRelease(svc) }
+        let label = s.serial.isEmpty ? String(format: "0x%08x", s.locationID) : s.serial
+        status("Holding the set's other drive (\(label)) so the set comes back whole...")
+        if cancellation.cancelled { bot.close(); exitIfCancelled() }
+
+        // Capturing this drive's partner changed the set's state; make sure nothing on this
+        // drive got (re)mounted since prepareDrive, and unmount it politely if so.
+        if let vm = volumeManager {
+            for v in vm.mountedVolumes(disks(under: svc).map(\.bsdName)) {
+                status("Unmounting \(v.name) (\(v.mountPoint))...")
+                switch vm.unmount(v, cancelled: { cancellation.cancelled }) {
+                case .unmounted: unmountedVolumes.append(v)
+                case .refused(let e):
+                    bot.close()
+                    fail("could not unmount \(v.name) on the set's other drive: \(e). The set may need its drives replugged.")
+                case .unfinished(let why):
+                    unmountedVolumes.append(v)
+                    bot.close()
+                    exitIfCancelled()
+                    fail("could not unmount \(v.name) on the set's other drive: \(why)")
+                }
+            }
+        }
+
+        // The set is being dismantled right now; capture can fail transiently. Retry ~3 s.
+        var lastError: Error? = nil
+        var held: CapturedAdapter? = nil
+        for attempt in 0..<10 where held == nil {
+            if attempt > 0 {
+                if cancellation.cancelled { bot.close(); exitIfCancelled() }
+                Thread.sleep(forTimeInterval: 0.3)
+            }
+            do { held = try CapturedAdapter(service: svc, verbose: false, options: CaptureOptions()) } catch { lastError = error }
+        }
+        guard let held else {
+            bot.close()
+            fail("could not hold the set's other drive (\(label)): \(lastError.map { "\($0)" } ?? "unknown error"). "
+                 + "The set may stay offline until all of its drives are replugged.")
+        }
+        heldAdapters.append(held)
+        if cancellation.cancelled { bot.close(); exitIfCancelled() }
     }
 }
 
@@ -163,11 +344,17 @@ func cmdRead(_ o: ReadOptions) {
     case .found(let s): service = s
     }
     defer { IOObjectRelease(service) }
-    safetyCheck(service: service, allowRAID: o.allowRAID)
+    installSignalHandlers()
+    let siblings = prepareDrive(service: service, o)
+    exitIfCancelled()
 
+    // Capture this drive and open its transport first; only then hold the set's other drives.
+    // If capturing this one fails, nothing has been pulled out of the set.
     let bot: Transport
     do {
         let adapter = try CapturedAdapter(service: service, verbose: o.verbose, options: o.capture)
+        cancellation.track { adapter.interrupt() }
+        exitIfCancelled(releasing: adapter)
         do {
             let hasUAS = Descriptors.uasLayout(adapter.settings) != nil
             let hasBOT = Descriptors.bulkOnlyLayout(adapter.settings) != nil
@@ -192,17 +379,14 @@ func cmdRead(_ o: ReadOptions) {
         }
     } catch { fail("\(error)") }
 
-    // Ctrl-C: the handler only flags and aborts the transfer in flight; this (main)
-    // thread notices, releases the adapter, and exits.
-    signal(SIGINT, SIG_IGN)
-    let sigint = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
-    sigint.setEventHandler { bot.interrupt() }
-    sigint.resume()
+    holdSiblings(siblings, alongside: bot)
 
     if o.format != .json { status("Reading through \(bot.name)...") }
     let (pages, problems) = collect(bot)
     bot.close()
-    if bot.interrupted { status("interrupted; adapter released"); exit(130) }
+    releaseHeldAdapters()
+    if bot.interrupted || cancellation.cancelled { status("interrupted; adapter released"); restoreVolumes(); exit(130) }
+    restoreVolumes()
 
     if let d = o.dumpDir { save(pages, to: d) }
     finish(DriveReport.build(transport: bot.name, pages: pages, problems: problems), o.format)
@@ -232,14 +416,24 @@ func collect(_ t: Transport) -> (RawPages, [String]) {
 
     // TEST UNIT READY first: any answer proves the transport works. A transport error here is
     // recorded but not fatal; Bulk-Only has already run reset recovery, so later commands may work.
-    _ = run(Commands.testUnitReady(), expectCheckCondition: true)
+    let tur = run(Commands.testUnitReady(), expectCheckCondition: true)
     guard !t.interrupted else { return (p, problems) }
-    p.inquiry = passed(Commands.inquiry())
-    guard let idBytes = passed(Commands.identifyDevice()), let id = IdentifyData(idBytes) else {
-        problems.append("IDENTIFY DEVICE failed: this adapter may not support SAT ATA pass-through")
+    let inq = run(Commands.inquiry())
+    if let inq, inq.status == .passed { p.inquiry = inq.data }
+    if tur == nil && inq == nil {
+        // Two transport-level failures in a row: the adapter isn't answering at all. Stop
+        // rather than wait out a timeout on every remaining command.
+        problems.append("the adapter is not answering over \(t.name); try again, or try --transport uas / bot")
+        p.adapterSilent = true
         return (p, problems)
     }
-    p.identify = idBytes
+    let idr = run(Commands.identifyDevice())
+    guard let idr, idr.status == .passed, let id = IdentifyData(idr.data) else {
+        // Only blame SAT support when the adapter answered; a transfer error is already recorded.
+        if idr != nil { problems.append("IDENTIFY DEVICE was refused: this adapter may not support SAT ATA pass-through") }
+        return (p, problems)
+    }
+    p.identify = idr.data
     guard id.smartSupported, id.smartEnabled else { return (p, problems) }
 
     // SMART RETURN STATUS answers in the ATA registers, inside sense data. CK_COND makes the
@@ -315,7 +509,12 @@ func cmdShow(_ args: ArraySlice<String>) {
     finish(DriveReport.build(transport: nil, pages: pages), format)
 }
 
-func status(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+/// Progress and errors to stderr. Plain write(2), ignoring errors: FileHandle.write raises an
+/// exception if the terminal is gone, which would abort cleanup.
+func status(_ s: String) {
+    let bytes = Array((s + "\n").utf8)
+    _ = bytes.withUnsafeBytes { write(STDERR_FILENO, $0.baseAddress, $0.count) }
+}
 
 // MARK: main
 

@@ -29,7 +29,13 @@ swift test                    # Swift Testing; all of USBSmartCore, including re
 
 ## Hardware gotchas (learned the hard way)
 
-- **Capture resets the device on release** (`IOUSBHostDevice.destroy()`). macOS then re-attaches its drivers and remounts.
+- **Capture resets the device on release** (`IOUSBHostDevice.destroy()`). macOS then re-attaches its drivers, and the BSD disk numbers change. `Volumes.swift` finds the volumes again by UUID.
+- **Every exit path after an unmount must release held adapters and call `restoreVolumes()`.** `fail()` and `exitIfCancelled()` already do both. Don't add an `exit()` that skips them, and add an `exitIfCancelled()` checkpoint around any new slow step before or after capture.
+- **Signals (INT, TERM, HUP) only set a flag** (`Cancellation`) and abort the transfer in flight. The main thread does the cleanup.
+- **Right after capture, creating the `IOUSBHostInterface` can fail** ("Failed [super init]", 0xE00002C9) while macOS is still tearing down its drivers, for example as an AppleRAID set is dismantled. `openInterface` retries for about 3 s. Capture the target drive and open its transport *before* holding RAID siblings.
+- **The Insignia never answers Bulk-Only,** so a UAS failure that falls back to Bulk-Only just times out. `collect()` stops after TEST UNIT READY and INQUIRY both fail at the transport level.
+- **AppleRAID members are found by `AppleRAID-SetUUID`** on `AppleRAIDMember` registry objects, which exist even while the set is offline. `read` holds the set's other drives during the read so the set comes back whole, and refuses if the set's `AppleRAID-Members` list includes a drive it can't hold. Verified 2026-12-22: Jam Pool came back online and remounted with no replug.
+- **Disk Arbitration dissenter codes can be wrapped errno values** (`0xC000 | errno`; `0xC010` = EBUSY).
 - **AppleRAID members:** capturing one can mark it Failed and take the set offline even when the volume is unmounted. A physical replug of both drives fixes it. `read` refuses RAID members unless `--allow-raid-member` is passed.
 - **Adapters that macOS drove with UAS may ignore Bulk-Only afterwards** (the Insignia `6655:a578` does). That's why `auto` prefers UAS.
 - **IOUSBHost reports stalls as `0xE0005000`** (`kUSBHostReturnPipeStalled`), not the older `0xE000404F`. `isStall` accepts both.
@@ -42,7 +48,7 @@ swift test                    # Swift Testing; all of USBSmartCore, including re
 - **Two Insignia NS-PACS2B25(-C) adapters** (`6655:a578`, UAS + Bulk-Only):
   - USB serial `ADAPTERSERIAL001`: Crucial m4 256 GB.
   - USB serial `ADAPTERSERIAL002`: Transcend SSD220S 480 GB.
-- **Both drives form the AppleRAID span "Jam Pool".** Unmount it before `read`, and expect to replug afterwards.
+- **Both drives form the AppleRAID span "Jam Pool".** `read --allow-raid-member` unmounts it. Whether the set survives the capture without a replug is still being tested.
 - **A Realtek USB3 card reader** (`0bda:0306`) is the Bulk-Only control.
 - **Reference `smartctl` output** from Linux is in `~/drive-inventory/smart-*.txt`.
 

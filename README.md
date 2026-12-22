@@ -32,10 +32,12 @@ sudo .build/release/usb-smart read --dump ~/m4   # also save the raw pages
 .build/release/usb-smart show ~/m4               # report from saved pages, no root
 ```
 
-**Before `read`:** unmount the drive (eject it in Finder). While the tool runs, the drive is gone from macOS. When it finishes, macOS reconnects the drive and mounts it again.
+**What happens to your volumes:** `read` unmounts the drive's volumes first, the same polite unmount Finder's Eject does. While the tool runs, the drive is gone from macOS. Afterwards, the tool waits for the volumes to come back and mounts any that macOS didn't. Use `--no-unmount` to refuse instead. Ctrl-C, or closing the terminal, at any point still puts the volumes back.
+
+**AppleRAID sets:** when one member drive disappears from a live set, AppleRAID marks it Failed and the set goes offline until every drive is replugged. With `--allow-raid-member`, `read` also holds the set's other drives during the read (it captures them but sends them nothing). It then releases all of them together, so the set comes back whole: a software replug of every drive.
 
 `read` refuses when:
-- anything on the drive is mounted;
+- a volume on the drive is in use, so it can't be unmounted (it never forces an unmount);
 - the drive is in an AppleRAID set, unless you pass `--allow-raid-member`;
 - the serial matches more than one adapter (use `--location`).
 
@@ -75,7 +77,7 @@ sequenceDiagram
     participant M as macOS
     participant A as Adapter (bridge)
     participant D as Drive
-    U->>M: safety checks (nothing mounted, not RAID)
+    U->>M: safety checks (RAID), then unmount the drive's volumes
     U->>M: capture the USB device
     M-->>A: detach Apple's drivers
     U->>A: select UAS or Bulk-Only alternate setting
@@ -91,6 +93,7 @@ sequenceDiagram
     U->>A: READ LOG EXT 0x04 (Device Statistics 1, 4, 7)
     U->>M: release the device
     M-->>A: reset and re-attach Apple's drivers
+    U->>M: wait for the volumes (by UUID), mount any still unmounted
     Note over U: build the report, assess it, print
 ```
 
@@ -173,6 +176,7 @@ flowchart TB
     subgraph cli["usb-smart (executable: IOKit, IOUSBHost)"]
         main["main.swift<br/>CLI: list, read, show"]
         reg["Registry.swift<br/>find adapters, disks, safety"]
+        vol["Volumes.swift<br/>unmount / remount<br/>(Disk Arbitration)"]
         cap["CapturedAdapter.swift<br/>capture, interface, release"]
         botT["BOTTransport.swift"]
         uasT["UASTransport.swift"]
@@ -186,7 +190,7 @@ flowchart TB
         rep["Report.swift<br/>report, assessment, rendering"]
         names["AttributeNames.swift"]
     end
-    main --> reg & cap & rep
+    main --> reg & cap & rep & vol
     cap --> desc
     botT --> cap & botC & cmds
     uasT --> cap & uasC & cmds
@@ -226,5 +230,5 @@ usb-smart needs only `sudo` and nothing installed. The price is that the drive i
 - No self-test log, and no way to start a self-test (deliberately disallowed for now).
 - Standard SAT only. Bridges that need vendor commands, or only support ATA PASS-THROUGH (12), report that IDENTIFY failed.
 - No UAS task-management recovery. A timeout ends the session.
-- RAID members: capturing one member can leave an AppleRAID set offline until the drives are replugged.
+- AppleRAID sets: holding every member brings the set back without a replug (verified on a two-drive span). If a member is on something other than a USB adapter, `read` refuses.
 - Before publishing: blank out the drive serial numbers in the test fixtures, and pick a name that isn't confused with USBSmart.

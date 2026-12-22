@@ -161,9 +161,25 @@ final class CapturedAdapter {
                 svc = find()
             }
         }
-        guard let svc else { throw TransportError.noMassStorageInterface }
+        guard var svc else { throw TransportError.noMassStorageInterface }
         defer { IOObjectRelease(svc) }
-        let iface = try IOUSBHostInterface(__ioService: svc, options: [], queue: nil, interestHandler: nil)
+        // Right after capture, macOS may still be tearing down its own drivers on this interface
+        // (for example while an AppleRAID set above it is dismantled); creating ours then fails.
+        // Retry for a few seconds, looking the interface up again each time.
+        var iface: IOUSBHostInterface? = nil
+        var lastError: Error? = nil
+        for attempt in 0..<10 where iface == nil {
+            if attempt > 0 {
+                if interrupted { throw TransportError.interrupted }
+                Thread.sleep(forTimeInterval: 0.3)
+                if let fresh = find() { IOObjectRelease(svc); svc = fresh }
+            }
+            do { iface = try IOUSBHostInterface(__ioService: svc, options: [], queue: nil, interestHandler: nil) } catch {
+                lastError = error
+                log("opening interface \(number) failed (attempt \(attempt + 1)): \(describe(error))")
+            }
+        }
+        guard let iface else { throw TransportError.pipe("opening the USB interface", lastError ?? TransportError.noMassStorageInterface) }
         interface = iface
         openInterfaceNumber = number
         try iface.selectAlternateSetting(Int(alternate))
@@ -198,7 +214,7 @@ final class CapturedAdapter {
     }
 
     func log(_ s: String) {
-        if verbose { FileHandle.standardError.write(Data(("  [usb] " + s + "\n").utf8)) }
+        if verbose { status("  [usb] " + s) }   // write(2): safe even if the terminal is gone
     }
 }
 

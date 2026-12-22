@@ -13,6 +13,8 @@ public struct RawPages: Equatable, Sendable {
     public var smartData: [UInt8]?
     public var smartThresholds: [UInt8]?
     public var deviceStatistics: [Int: [UInt8]] = [:]
+    /// The adapter didn't answer even the first commands (not saved in a dump).
+    public var adapterSilent = false
 
     public init() {}
 
@@ -58,6 +60,8 @@ public struct DriveReport: Codable, Equatable, Sendable {
     public var summary: Summary
     /// Things that went wrong while reading (failed commands, bad checksums).
     public var problems: [String] = []
+    /// True when the adapter answered nothing at all (a transport problem, not the drive).
+    public var adapterSilent = false
     /// Integrity of what was read; a bad checksum means the verdict can't be trusted.
     public var identifyChecksumValid: Bool?
     public var smartChecksumValid: Bool?
@@ -129,6 +133,7 @@ extension DriveReport {
         var r = DriveReport(summary: Summary(verdict: "unknown"))
         r.transport = transport
         r.problems = problems
+        r.adapterSilent = pages.adapterSilent
 
         if let b = pages.inquiry, let q = InquiryData(b) {
             r.bridge = Bridge(vendor: q.vendor, product: q.product, revision: q.revision)
@@ -291,6 +296,8 @@ extension DriveReport {
         if let d = drive {
             let kind = d.isSolidState ? "SSD" : d.rotationRate > 1 ? "\(d.rotationRate) rpm HDD" : "drive"
             lines.append("\(d.model)  \(Fmt.bytes(d.capacityBytes)) \(kind)")
+        } else if adapterSilent {
+            lines.append("The adapter did not answer; nothing was read from the drive.")
         } else {
             lines.append("Drive did not answer IDENTIFY; this adapter may not support SAT pass-through.")
         }

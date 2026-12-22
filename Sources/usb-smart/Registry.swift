@@ -43,6 +43,11 @@ struct AdapterInfo {
     let serial: String
     let locationID: Int
     let disks: [DiskInfo]
+    /// AppleRAID sets this adapter's drive belongs to (from AppleRAIDMember objects,
+    /// which exist even while the set is offline).
+    let raidSets: Set<String>
+    /// Member UUIDs of this adapter's drive in those sets.
+    let raidMembers: Set<String>
 }
 
 struct DiskInfo {
@@ -74,6 +79,39 @@ func disks(under entry: io_registry_entry_t) -> [DiskInfo] {
                             isVirtual: hasAncestor(e, below: entry) { $0.hasPrefix("AppleRAID") || $0.hasPrefix("AppleAPFS") }))
     }
     return out
+}
+
+func raidSetUUIDs(under entry: io_registry_entry_t) -> Set<String> {
+    var out = Set<String>()
+    forEachDescendant(of: entry) { e in
+        if registryClass(e) == "AppleRAIDMember", let u = registryProperty(e, "AppleRAID-SetUUID") as? String { out.insert(u) }
+    }
+    return out
+}
+
+func raidMemberUUIDs(under entry: io_registry_entry_t) -> Set<String> {
+    var out = Set<String>()
+    forEachDescendant(of: entry) { e in
+        if registryClass(e) == "AppleRAIDMember", let u = registryProperty(e, "AppleRAID-MemberUUID") as? String { out.insert(u) }
+    }
+    return out
+}
+
+/// The member UUIDs an AppleRAID set expects ("AppleRAID-Members" on the set object),
+/// or nil if the set object can't be found.
+func raidSetMemberList(_ setUUID: String) -> Set<String>? {
+    var it: io_iterator_t = 0
+    guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("AppleRAIDSet"), &it) == KERN_SUCCESS else { return nil }
+    defer { IOObjectRelease(it) }
+    var found: Set<String>? = nil
+    while case let e = IOIteratorNext(it), e != 0 {
+        if registryProperty(e, "AppleRAID-SetUUID") as? String == setUUID,
+           let list = registryProperty(e, "AppleRAID-Members") as? [String] {
+            found = Set(list)
+        }
+        IOObjectRelease(e)
+    }
+    return found
 }
 
 /// True if any registry object under `entry` is part of AppleRAID (e.g. AppleRAIDMember).
@@ -125,7 +163,9 @@ func massStorageAdapters() -> [AdapterInfo] {
             productID: registryProperty(dev, "idProduct") as? Int ?? 0,
             serial: registryProperty(dev, "USB Serial Number") as? String ?? "",
             locationID: registryProperty(dev, "locationID") as? Int ?? 0,
-            disks: disks(under: dev)))
+            disks: disks(under: dev),
+            raidSets: raidSetUUIDs(under: dev),
+            raidMembers: raidMemberUUIDs(under: dev)))
     }
     return out
 }
