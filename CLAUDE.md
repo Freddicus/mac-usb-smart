@@ -11,7 +11,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 .build/release/macsmart show Tests/MacSmartCoreTests/Fixtures/crucial-m4 [--details | --json]
 ```
 
-- **`read` needs root, and Claude can't run sudo.** Ask the user to run it, typing `! <command>` so the output lands in the conversation. Give the exact command, including `cd ~/git-projects/usb-smart &&`.
+- **`read` needs root, and Claude can't run sudo.** Ask the user to run it, typing `! <command>` so the output lands in the conversation. Give the exact command, including `cd ~/git-projects/mac-usb-smart &&`.
 - **Use `show` to work on the report without hardware.** It renders a report from any `--dump` folder or fixture folder.
 - **To check Mermaid diagrams,** parse them with the `mermaid` npm package under jsdom, in a scratch directory. Don't add Node tooling to the repo.
 
@@ -49,12 +49,15 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **Streams have no built-in completion timeout.** `UASTransport` waits on a semaphore in short slices and checks for Ctrl-C. After a timeout or a pending stream read, the transport is "wedged" and refuses further commands.
 - **The host controller may support fewer streams than the descriptor advertises.** The streams are opened up front, and only the IDs that worked are used.
 - **SMART RETURN STATUS answers in the sense data** (CK_COND). Over UAS the sense data comes with the Sense IU; over Bulk-Only it needs a REQUEST SENSE.
+- **Some bridges return empty ATA registers for it** (the JMicron JMS578 does). The report then says "not reported", and the verdict comes from the attributes.
+- **`ioreg` shows only the active alternate setting.** An adapter that macOS drives with Bulk-Only may still offer UAS (the JMS578 does); the configuration descriptor has the full list.
 
 ## Test rig (maintainer's)
 
 - **Two Insignia NS-PACS2B25(-C) adapters** (`6655:a578`, UAS + Bulk-Only):
-  - USB serial `ADAPTERSERIAL001`: Crucial m4 256 GB.
-  - USB serial `ADAPTERSERIAL002`: Transcend SSD220S 480 GB.
+  - USB serials `ADAPTERSERIAL001` and `ADAPTERSERIAL002` (placeholders; `macsmart list` shows the real ones).
+- **One JMicron JMS578 adapter** (`152d:0578`, UAS + Bulk-Only). Its USB serial is the shared placeholder `0123456789ABCDEF`, so select it with `--location`.
+- **Two drives:** Crucial m4 256 GB and Transcend SSD220S 480 GB. They move between adapters, so run `macsmart list` first.
 - **Both drives form the AppleRAID span "Jam Pool".** `read --allow-raid-member` unmounts it. `read` holds the other drive so the set comes back without a replug (verified 2026-12-22).
 - **A Realtek USB3 card reader** (`0bda:0306`) is the Bulk-Only control.
 - **Reference `smartctl` output** from Linux is in `~/drive-inventory/smart-*.txt`.
@@ -64,6 +67,12 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **The repo is public** (github.com/Freddicus/mac-usb-smart): SHA-256 object format, MIT license, copyright Freddicus Game Studios, LLC. Commits are GPG-signed; anything that rewrites history must re-sign (`--gpg-sign`).
 - **No real serials, WWNs or volume UUIDs in commits.** Before committing a fixture from a real drive, replace its serial and WWN (IDENTIFY words 10-19 and 108-111) and recompute the checksum (byte 511). The current fixtures use `FAKE-SERIAL-M4-00001` and `FAKE-SERIAL-TS-00002`.
 
+## CI
+
+- **`.github/workflows/ci.yml` runs on every push to `main` and on pull requests.** One job tests without smartmontools, installs it, and tests again; another builds the universal binary. No job can read a real drive.
+- **Jobs check out with plain git,** because `actions/checkout` can't fetch from a SHA-256 repository.
+- **GitHub's macOS runners are scarce.** A job can wait 15 minutes or more, then end as "cancelled" without running a step ("not acquired by Runner"). That isn't a test failure; use `gh run rerun RUN_ID --failed`.
+
 ## Releasing
 
 - **Versions follow semver.** The public interface is the CLI flags, the exit codes and the JSON layout (`schemaVersion`). Breaking any of them means a major bump.
@@ -72,6 +81,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
   - signs with the Developer ID that expires last, with a secure timestamp and the hardened runtime;
   - notarizes;
   - commits the version bump, makes a GPG-signed tag, pushes, and publishes the GitHub release.
+- **It builds in its own git worktree,** `.build/release-worktree`, which is kept between runs. The main checkout is only written to when a real run commits the version bump.
 - **Signing happens on the maintainer's Mac, by design.** The Freddicus Game Studios Developer ID key stays in the keychain and is never put in GitHub secrets. CI only builds and tests.
 - **Notarization uses the keychain profile `OMG_Notary`** (override with `NOTARY_PROFILE` or `--notary-profile`). It is the Freddicus Game Studios profile that the maintainer's game ship scripts also use.
 - **A release is outward-facing:** it publishes a signed binary under Freddicus Game Studios' name. Run the real thing only when the user asks; dry runs are fine anytime.
