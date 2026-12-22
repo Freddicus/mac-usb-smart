@@ -271,10 +271,11 @@ flowchart TB
 | 2026-12-22 | Both Insignia adapters, as an AppleRAID span | Each drive in turn, with the other held | UAS, USB 3 streams | Auto unmount, read, and the set back online and remounted with no replug |
 | 2026-12-22 | Insignia NS-PACS2B25(-C) `6655:a578` | Crucial m4 256 GB | UAS, USB 3 streams | Self-test log read; its entries match `smartctl`, plus an extended test that finished later |
 | 2026-12-22 | Both Insignia adapters, as an AppleRAID span | Transcend SSD220S 480 GB, with the other held | UAS, USB 3 streams | `selftest` ran the short test to the end and it passed, with progress in steps of 10%. In a second run, Ctrl-C at 50% stopped it. Both times the set came back online and remounted with no replug. |
+| 2026-12-22 | Both Insignia adapters, as an AppleRAID span | Crucial m4 256 GB, with the other held | UAS, USB 3 streams | `selftest --extended` ran to the end and it passed. The set came back online and remounted with no replug. |
 | 2026-12-21 | Realtek card reader `0bda:0306` | (no SATA) | Bulk-Only | TEST UNIT READY and INQUIRY work |
 | 2026-12-21 | Insignia, as above | Crucial m4 | Bulk-Only | No answers; the adapter needs UAS once macOS has used it |
 
-Not yet tested: a real extended self-test, other bridge chips (ASMedia, VIA, Realtek SATA, other JMicron models), the USB 2 UAS path (adapter behind a USB 2 hub), and spinning drives.
+Not yet tested: other bridge chips (ASMedia, VIA, Realtek SATA, other JMicron models), the USB 2 UAS path (adapter behind a USB 2 hub), and spinning drives.
 
 ## Prior art
 
