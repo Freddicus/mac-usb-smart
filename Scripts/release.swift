@@ -8,8 +8,9 @@
 // Options:
 //   --identity SHA1          signing identity (default: the valid "Developer ID Application"
 //                            identity that expires last)
-//   --notary-profile NAME    notarytool keychain profile (default: fgs-notary). Create it once with
-//                            xcrun notarytool store-credentials fgs-notary --apple-id ... --team-id ...
+//   --notary-profile NAME    notarytool keychain profile (default: $NOTARY_PROFILE, else OMG_Notary,
+//                            the Freddicus Game Studios profile its game ship scripts use). To make one:
+//                            xcrun notarytool store-credentials NAME --apple-id ... --team-id ...
 //   --skip-notarize          dry runs only: skip notarization
 //
 // Run from the repository root.
@@ -52,7 +53,7 @@ func run(_ args: [String], stream: Bool = false, allowFailure: Bool = false) -> 
 var version: String?
 var dryRun = false
 var identity: String?
-var notaryProfile = "fgs-notary"
+var notaryProfile = ProcessInfo.processInfo.environment["NOTARY_PROFILE"] ?? "OMG_Notary"
 var skipNotarize = false
 var argv = CommandLine.arguments.dropFirst().makeIterator()
 while let a = argv.next() {

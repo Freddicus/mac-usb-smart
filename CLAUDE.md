@@ -73,5 +73,5 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
   - notarizes;
   - commits the version bump, makes a GPG-signed tag, pushes, and publishes the GitHub release.
 - **Signing happens on the maintainer's Mac, by design.** The Freddicus Game Studios Developer ID key stays in the keychain and is never put in GitHub secrets. CI only builds and tests.
-- **Notarization uses the keychain profile `fgs-notary`** (`xcrun notarytool store-credentials`). Claude can't create it; it needs the maintainer's Apple ID and an app-specific password.
+- **Notarization uses the keychain profile `OMG_Notary`** (override with `NOTARY_PROFILE` or `--notary-profile`). It is the Freddicus Game Studios profile that the maintainer's game ship scripts also use.
 - **A release is outward-facing:** it publishes a signed binary under Freddicus Game Studios' name. Run the real thing only when the user asks; dry runs are fine anytime.
