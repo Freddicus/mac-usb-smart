@@ -100,6 +100,7 @@ struct MainWindow: View {
             Text("It reads the whole drive, which can take hours on a big one. \(drive.volumeList ?? "The drive") stays offline until it ends. You can stop it at any time.")
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refresh() }
+        .opensMainWindow(model)
     }
 
     private var title: String {
@@ -140,6 +141,20 @@ struct MainWindow: View {
             }
         }
     }
+}
+
+/// Lets the model open the main window. Settings does it too, because it can be the only window left.
+private struct OpensMainWindow: ViewModifier {
+    @Environment(\.openWindow) private var openWindow
+    let model: AppModel
+
+    func body(content: Content) -> some View {
+        content.onAppear { model.openMainWindow = { openWindow(id: "main") } }
+    }
+}
+
+extension View {
+    func opensMainWindow(_ model: AppModel) -> some View { modifier(OpensMainWindow(model: model)) }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {

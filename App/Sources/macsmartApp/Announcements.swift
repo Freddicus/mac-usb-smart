@@ -1,20 +1,30 @@
 // A notification when something that takes long is over, for when the user went on with something else.
 
+import AppCore
 import AppKit
 import UserNotifications
 
 struct Notice: Equatable { var title, body: String }
 
+/// The drive a notice is about, well enough to know it again: something else can be in its place by the time of the click.
+struct Subject {
+    var drive: DriveInfo
+    /// Of a self-test.
+    var report: URL?
+}
+
 @MainActor protocol Notifier: AnyObject {
     /// macOS asks the user the first time.
     func prepare()
-    func tell(_ notice: Notice, about drive: UInt64)
+    func tell(_ notice: Notice, about subject: Subject)
 }
 
 @MainActor final class Announcer: NSObject, Notifier, UNUserNotificationCenterDelegate {
     private let center = UNUserNotificationCenter.current()
-    /// Called with the drive when the user clicks a notification.
-    var opened: ((UInt64) -> Void)?
+    /// Called when the user clicks a notification.
+    var opened: ((Subject) -> Void)?
+    /// By notification. Kept here, because what tells drives apart is nothing to leave in Notification Center.
+    private var subjects: [String: Subject] = [:]
 
     override init() {
         super.init()
@@ -23,14 +33,15 @@ struct Notice: Equatable { var title, body: String }
 
     func prepare() { center.requestAuthorization(options: [.alert, .sound]) { _, _ in } }
 
-    func tell(_ notice: Notice, about drive: UInt64) {
+    func tell(_ notice: Notice, about subject: Subject) {
         guard !NSApp.isActive else { return }            // it's on screen already
         let content = UNMutableNotificationContent()
         content.title = notice.title
         content.body = notice.body
         content.sound = .default
-        content.userInfo = ["drive": NSNumber(value: drive)]
-        center.add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
+        let id = UUID().uuidString
+        subjects[id] = subject
+        center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
     }
 
     /// Whether macOS lets them through; true as long as it hasn't asked.
@@ -39,10 +50,11 @@ struct Notice: Equatable { var title, body: String }
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        guard let drive = (response.notification.request.content.userInfo["drive"] as? NSNumber)?.uint64Value else { return }
+        let id = response.notification.request.identifier
         await MainActor.run {
             NSApp.activate(ignoringOtherApps: true)
-            opened?(drive)
+            // Not known if macsmart was quit since. Then the click just opens it.
+            if let subject = subjects.removeValue(forKey: id) { opened?(subject) }
         }
     }
 }

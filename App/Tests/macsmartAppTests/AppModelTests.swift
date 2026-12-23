@@ -698,9 +698,9 @@ private func checked(disk: String = "disk4", size: UInt64 = 9, _ change: (inout 
 
 @MainActor private final class FakeNotifier: Notifier {
     var asked = 0
-    var told: [(notice: Notice, drive: UInt64)] = []
+    var told: [(notice: Notice, subject: Subject)] = []
     func prepare() { asked += 1 }
-    func tell(_ notice: Notice, about drive: UInt64) { told.append((notice, drive)) }
+    func tell(_ notice: Notice, about subject: Subject) { told.append((notice, subject)) }
 }
 
 @MainActor @Test func theEndOfACheckIsAnnounced() async {
@@ -711,7 +711,7 @@ private func checked(disk: String = "disk4", size: UInt64 = 9, _ change: (inout 
     await b.check(checked())
     #expect(n.asked == 1)
     #expect(n.told.map(\.notice) == [Notice(title: "All of it could be read", body: "Stick, Photos")])
-    #expect(n.told.first?.drive == b.model.drives[0].id)
+    #expect(n.told.first?.subject.drive == b.model.drives[0])
     // Bad news, even if the result couldn't be saved.
     try? FileManager.default.removeItem(at: b.store.directory)
     try? Data().write(to: b.store.directory)
@@ -755,4 +755,127 @@ private func checked(disk: String = "disk4", size: UInt64 = 9, _ change: (inout 
     let asked = n.asked
     await b.check(checked())
     #expect(n.told.isEmpty && n.asked == asked)
+}
+
+@MainActor @Test func aCheckOfAStickThatWentAwayIsAnnounced() async {
+    for key in ["K", nil] {
+        let b = Bench(), n = FakeNotifier()
+        b.model.notifier = n
+        b.devices.plugInStick(1, key: key)
+        b.model.refresh()
+        for change: (inout ReadCheck.Result) -> Void in [{ $0.ending = .disconnected; $0.bytesRead = 4 }, { $0.unreadable = [.init(offset: 0, length: 4)] }] {
+            b.model.start(.check, on: b.model.drives[0])
+            await b.until { b.reader.isRunning }
+            let stick = b.devices.adapters
+            b.devices.adapters = []                                  // macOS notices before the command does
+            b.devices.changed?()
+            b.reader.finish(checked(change))
+            await b.until { b.model.job == nil }
+            b.devices.adapters = stick
+            b.devices.changed?()
+        }
+        #expect(n.told.map(\.notice.title) == ["The check didn’t finish", "Copy your files off it now"])
+    }
+}
+
+@MainActor private extension HelperReply {
+    static var selfTested: HelperReply {
+        var r = DriveReport.build(transport: nil, pages: RawPages.load(directory: Bench.folder), names: .generic(note: nil))
+        r.selfTests = [try! JSONDecoder().decode(SelfTest.self, from: Data(#"{"typeCode":1,"type":"short","result":"passed","percentLeft":0,"loggedHours":5}"#.utf8))]
+        return HelperReply(outcome: .report, report: Data(r.renderJSON().utf8))
+    }
+}
+@MainActor private extension Bench {
+    /// On a drive that has "Photos".
+    func selfTest(_ reply: HelperReply, saying: [String] = []) async {
+        model.start(.extendedTest, on: model.drives[0])
+        await until { reader.isRunning }
+        saying.forEach(reader.say)
+        reader.finish(reply)
+        await until { model.job == nil }
+    }
+}
+
+@MainActor @Test func aVolumeThatStaysAwayIsPartOfTheNews() async {
+    let b = Bench(), n = FakeNotifier()
+    b.model.notifier = n
+    b.devices.plugIn(1, key: "K")
+    b.model.refresh()
+    let missing = ["warning: Photos did not come back. Replug the drive."]
+    var progress = JobProgress(operation: .extendedTest)
+    missing.forEach { progress.take($0) }
+    #expect(!progress.notBack.isEmpty)
+    await b.selfTest(.selfTested, saying: missing)
+    #expect(n.told.last?.notice.title.hasPrefix("Self-test: ") == true)
+    #expect(n.told.last?.notice.body.hasPrefix("Not everything came back. ") == true)
+    // Nor does it hide that the test itself failed.
+    await b.selfTest(HelperReply(outcome: .failed, message: "lost track"), saying: missing)
+    #expect(n.told.last?.notice.title == "The self-test didn’t work")
+    #expect(n.told.last?.notice.body.hasPrefix("Not everything came back. ") == true)
+}
+
+@MainActor @Test func aJobThatSomethingElseStoppedIsAnnounced() async {
+    let b = Bench(), n = FakeNotifier()
+    b.model.notifier = n
+    b.devices.plugIn(1, key: "K")
+    b.model.refresh()
+    await b.selfTest(HelperReply(outcome: .stopped))
+    await b.check(HelperReply(outcome: .stopped))
+    #expect(n.told.map(\.notice.title) == ["The self-test was stopped", "The check was stopped"])
+    #expect(b.model.troubles[1]?.title == "The check was stopped")
+}
+
+@MainActor @Test func turningAnnouncementsOnAsksMacOS() {
+    let b = Bench(), n = FakeNotifier()
+    b.model.notifier = n
+    b.model.setAnnounces(false)
+    #expect(n.asked == 0 && !b.preferences.announces)
+    b.model.setAnnounces(true)
+    #expect(n.asked == 1 && b.preferences.announces)
+}
+
+@MainActor @Test func aClickedNotificationShowsItsOwnDrive() async {
+    let b = Bench(), n = FakeNotifier()
+    b.model.notifier = n
+    b.devices.plugIn(1, key: "A")
+    b.model.refresh()
+    await b.selfTest(.selfTested)
+    let a = n.told[0].subject, report = b.model.saved[0].folder
+    b.model.settleTime = 0
+    func now(_ plug: () -> Void) async {
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        b.devices.adapters = []
+        plug()
+        b.model.refresh()
+        b.model.selection = nil
+        b.model.show(a)
+    }
+    b.model.show(a)
+    #expect(b.model.selection == .drive(1))
+    b.model.start(.read, on: b.model.drives[0])                      // ends the wait for the drives to return
+    await b.until { b.reader.isRunning }
+    b.reader.finish(HelperReply(outcome: .failed))
+    await b.until { b.model.job == nil }
+    await now { b.devices.plugIn(1, key: "B"); b.devices.plugIn(2, key: "A") }
+    #expect(b.model.selection == .drive(2))                          // it moved
+    await now { b.devices.plugIn(1, key: "B") }
+    #expect(b.model.selection == .saved(report))                     // it's gone, but its report isn't
+    await now {}
+    #expect(b.model.selection == .saved(report))
+}
+
+@MainActor @Test func aClickOnTheNoticeOfAStickThatIsGoneShowsNoOther() async {
+    let b = Bench(), n = FakeNotifier()
+    b.model.notifier = n
+    b.devices.plugInStick(1, key: "A")
+    b.devices.plugIn(2, key: "C")
+    b.model.refresh()
+    await b.check(checked())
+    b.devices.adapters = []
+    b.devices.plugInStick(1, key: "B")
+    b.devices.plugIn(2, key: "C")
+    b.model.refresh()
+    b.model.selection = .drive(2)
+    b.model.show(n.told[0].subject)
+    #expect(b.model.selection == .drive(2))
 }

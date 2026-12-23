@@ -90,7 +90,8 @@ struct SettingsView: View {
         .onAppear(perform: load)
         .task { await askMacOS() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await askMacOS() } }
-        .onChange(of: announces) { model.preferences.announces = $0 }
+        .onChange(of: announces) { if $0 != model.preferences.announces { model.setAnnounces($0) } }
+        .opensMainWindow(model)
         .onChange(of: choice) { new in choose(new) }
         .confirmationDialog("Clear the history?", isPresented: $confirmingClear) {
             Button("Move to Trash", role: .destructive) { attempt { try model.clearHistory() } }

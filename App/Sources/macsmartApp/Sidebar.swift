@@ -40,16 +40,16 @@ struct Sidebar: View {
         @Environment(\.colorScheme) private var scheme
 
         var body: some View {
-            HStack(spacing: 9) {
+            HStack(spacing: 6) {
                 if condition == .busy {
-                    ProgressView().controlSize(.small).frame(width: 18)
+                    ProgressView().controlSize(.small).frame(width: 24)
                 } else {
                     // The selected row takes the user's accent color, which can be the symbol's own: a white
                     // disc keeps a green check visible on green.
                     Image(systemName: condition.symbol).foregroundStyle(condition.color).font(.system(size: 15))
                         .background { if selected { Circle().fill(.white).padding(-1.5) } }
                         .environment(\.colorScheme, selected ? .light : scheme)
-                        .frame(width: 18)
+                        .frame(width: 24)                 // room for the disc: the list cuts off what sticks out
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).lineLimit(1).truncationMode(.middle)

@@ -15,6 +15,9 @@ import SwiftUI
         var progress: JobProgress
         let started = Date()
         var stopping = false
+        /// What came out of it, for the notification: by the end the drive can be gone, and what is known about it too.
+        var checked: ReadCheckReport?
+        var tested: (report: DriveReport, folder: URL?)?
     }
 
     /// Something to say about the last read of a drive, above its report.
@@ -56,6 +59,8 @@ import SwiftUI
     @Published private(set) var store: ReportStore
     let preferences: Preferences
     var notifier: Notifier?
+    /// Set by the windows, because only SwiftUI can open one that was closed.
+    var openMainWindow: (() -> Void)?
     /// Where the reports are unless the user chose another folder.
     private let usualStore: ReportStore
     @Published private(set) var removingHelper = false
@@ -193,12 +198,12 @@ import SwiftUI
         let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Reading a drive")
         defer { ProcessInfo.processInfo.endActivity(awake) }
         await run(operation, on: drive)
-        let missing = job?.progress.notBack ?? []
+        let missing = job?.progress.notBack ?? [], trouble = troubles[drive.id]?.title
         if !missing.isEmpty {
             let before = troubles[drive.id].map { $0.title + ". " + $0.text + "\n" } ?? ""
             troubles[drive.id] = Trouble(title: "Not everything came back", text: before + missing.map(ReportText.sentence).joined(separator: "\n"))
         }
-        announce(operation, of: drive)
+        announce(operation, of: drive, trouble: trouble, complete: missing.isEmpty)
         guard job?.away.isEmpty == false else {          // it never left
             job = nil
             return refresh()
@@ -215,25 +220,45 @@ import SwiftUI
     }
 
     /// Not for a read, which takes seconds, nor for what the user stopped or still has to allow.
-    private func announce(_ operation: HelperRequest.Operation, of drive: DriveInfo) {
+    private func announce(_ operation: HelperRequest.Operation, of drive: DriveInfo, trouble: String?, complete: Bool) {
         guard operation != .read, preferences.announces, let job, !job.stopping, blocked == nil else { return }
         let title: String
-        if operation == .check, let c = check(drive), c.date >= job.started {
-            title = CheckText(c.report).headline
-        } else if operation != .check, let r = latest(drive), r.date >= job.started {
-            let text = ReportText(r.report)
-            // A failing drive is bigger news than its self-test.
-            title = text.verdict == .failing ? text.headline : "Self-test: " + (text.fact("Last self-test")?.value.lowercased() ?? "over")
-        } else if let trouble = troubles[drive.id] {
-            title = trouble.title
+        let result = job.tested.map { ReportText($0.report) }
+        if let done = job.checked {
+            title = CheckText(done).headline
+        } else if let result, result.verdict == .failing {       // bigger news than its self-test
+            title = result.headline
+        } else if let result, let test = result.fact("Last self-test") {
+            title = "Self-test: " + test.value.lowercased()
+        } else if let trouble {
+            title = trouble
+        } else if result != nil {
+            title = "Self-test: over"
         } else { return }
-        let name = latest(drive).map { ReportText($0.report).model } ?? drive.title
-        notifier?.tell(Notice(title: title, body: [name, drive.volumeList].compactMap { $0 }.joined(separator: ", ")), about: drive.id)
+        let name = (result ?? latest(drive).map { ReportText($0.report) })?.model ?? drive.title
+        let body = [name, drive.volumeList].compactMap { $0 }.joined(separator: ", ")
+        notifier?.tell(Notice(title: title, body: (complete ? "" : "Not everything came back. ") + body),
+                       about: Subject(drive: drive, report: job.tested?.folder))
     }
 
     /// The user clicked a notification.
-    func show(_ drive: UInt64) {
-        if drives.contains(where: { $0.id == drive }) { selection = .drive(drive) }
+    func show(_ subject: Subject) {
+        openMainWindow?()
+        let about = subject.drive
+        func related(_ d: DriveInfo) -> Bool { d.key.flatMap { k in about.key.map { DriveList.sameDevice(k, $0) } } ?? false }
+        // Something else can be in its place by now, and it can be in another.
+        let samePlace = drives.first { $0.id == about.id && $0.capacity == about.capacity && ($0.key == nil || about.key == nil || related($0)) }
+        let moved = drives.filter(related)
+        if let drive = samePlace ?? (moved.count == 1 ? moved[0] : nil) {
+            selection = .drive(drive.id)
+        } else if let name = subject.report?.lastPathComponent, let r = saved.first(where: { $0.folder.lastPathComponent == name }) {
+            selection = .saved(r.folder)
+        }
+    }
+
+    func setAnnounces(_ on: Bool) {
+        preferences.announces = on
+        if on { notifier?.prepare() }            // a job that is running already didn't ask
     }
 
     private func run(_ operation: HelperRequest.Operation, on drive: DriveInfo) async {
@@ -257,10 +282,14 @@ import SwiftUI
         }
         let reply = await reader.run(request) { [weak self] in self?.job?.progress.take($0) }
         func failed(_ why: String) {
-            troubles[drive.id] = Trouble(title: operation == .check ? "The check didn’t work" : "The last read didn’t work", text: why)
+            troubles[drive.id] = Trouble(title: operation == .check ? "The check didn’t work" : operation == .read ? "The last read didn’t work" : "The self-test didn’t work", text: why)
         }
         switch reply.outcome {
-        case .stopped: break
+        case .stopped:
+            guard job?.stopping == false else { break }
+            // Someone turned the helper off, or the Mac is shutting down.
+            let what = operation == .check ? "check" : operation == .read ? "read" : "self-test"
+            troubles[drive.id] = Trouble(title: "The \(what) was stopped", text: "Something other than this window ended it, so there is no result.")
         case .denied: blocked = Blocked(drive: drive.id, why: .privacy)
         case .failed: failed(ReportText.sentence(reply.message ?? "The read failed."))
         case .report where operation == .check:
@@ -283,6 +312,7 @@ import SwiftUI
     }
 
     private func keep(_ done: CompletedRead, of drive: DriveInfo) {
+        job?.tested = (done.report, nil)
         let text = ReportText(done.report)
         // A poor read must not hide what a good one found, least of all that the drive is failing.
         // But what it did find, like a failed self-test, must not get lost either.
@@ -304,9 +334,11 @@ import SwiftUI
         }
         saved.insert(report, at: 0)
         here[drive.id] = report
+        job?.tested?.folder = report.folder
     }
 
     private func keep(_ done: ReadCheckReport, of drive: DriveInfo) {
+        job?.checked = done
         // Like a poor read: a check that was cut short must not hide what a whole one found.
         let here = drives.contains { $0.id == drive.id && $0.disk == drive.disk && $0.capacity == drive.capacity }
         let before = check(drive)?.report.outcome
