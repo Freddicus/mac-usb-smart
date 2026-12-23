@@ -18,13 +18,15 @@ struct DetailView: View {
 
     @ViewBuilder private var content: some View {
         if let drive = model.selectedDrive, let job = model.job, job.drive.id == drive.id {
-            JobView(job: job, report: model.latest(drive))
+            if job.progress.operation == .check { CheckJobView(job: job) } else { JobView(job: job, report: model.latest(drive)) }
         } else if let blocked = model.blocked, blocked.drive == model.selectedDrive?.id {
             if blocked.why == .approval { ApprovalView() } else { PrivacyView() }
         } else if let report = model.selectedReport {
             if let drive = model.selectedDrive, let trouble = model.troubles[drive.id] { TroubleNote(trouble: trouble) }
             // Its own identity per report, so that a serial number shown for one stays hidden for the next.
             ReportView(saved: report, drive: model.selectedDrive).id(report.id)
+        } else if let drive = model.selectedDrive, drive.kind != .drive {
+            MediaView(drive: drive)
         } else if let drive = model.selectedDrive {
             UnreadView(drive: drive, trouble: model.troubles[drive.id])
         } else {
@@ -44,10 +46,12 @@ struct ReportView: View {
 
     var body: some View {
         let text = ReportText(saved.report)
-        Headline(condition: .known(text.verdict), title: text.headline, text: text.explanation)
-        if text.verdict == .failing, let volume = drive?.mounts.first {
-            Button("Open \(volume.name) in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: volume.path)) }
-                .buttonStyle(ActionButton())
+        let damage = drive.flatMap(model.damage)
+        if let drive, let damage {
+            DamageHeadline(drive: drive, text: damage, more: text.verdict == .healthy ? "The drive’s own health data doesn’t show this." : nil)
+        } else {
+            Headline(condition: .known(text.verdict), title: text.headline, text: text.explanation)
+            if text.verdict == .failing { FinderButton(drive: drive) }
         }
         DriveRow(caption: saved.adapter) {
             LabelText(title: text.model, subtitle: text.kind)
@@ -74,7 +78,9 @@ struct ReportView: View {
                 ForEach(text.problems, id: \.self) { Paragraph($0).foregroundStyle(Theme.secondary) }
             }
         }
-        if let drive { SelfTestSection(drive: drive, saved: saved, verdict: text.verdict) }
+        if let drive { SelfTestSection(drive: drive, saved: saved, verdict: damage == nil ? text.verdict : .failing) }
+        // The self-tests do this better, where there are any.
+        if let drive, text.verdict == .unknown || model.check(drive) != nil { CheckSection(drive: drive) }
         if model.readingCount > 0 {
             Button("Show all \(model.readingCount) readings") { model.readings = saved }
                 .buttonStyle(LinkButton())
@@ -156,9 +162,13 @@ struct UnreadView: View {
 
     var body: some View {
         let volume = drive.volumeList
-        Headline(condition: .unread, title: "This drive hasn’t been read yet",
-                 text: volume.map { "Reading it takes \($0) offline for a few seconds. It comes back by itself." }
-                    ?? "Reading it takes a few seconds.")
+        if let damage = model.damage(drive) {
+            DamageHeadline(drive: drive, text: damage)
+        } else {
+            Headline(condition: .unread, title: "This drive hasn’t been read yet",
+                     text: volume.map { "Reading it takes \($0) offline for a few seconds. It comes back by itself." }
+                        ?? "Reading it takes a few seconds.")
+        }
         if let trouble { TroubleNote(trouble: trouble) }
         DriveRow(caption: "\(drive.adapter), \(drive.usbID)") {
             LabelText(title: drive.size, subtitle: "Model appears after the first read")
@@ -186,6 +196,7 @@ struct UnreadView: View {
                     .disabled(model.job != nil)
             }
         }
+        if trouble != nil || model.check(drive) != nil { CheckSection(drive: drive) }
         if model.helper != .ready {
             Section(title: "The first time only") {
                 Paragraph("Talking to a drive directly needs your permission twice. macOS asks you to turn on macsmart’s helper in System Settings, and then whether it may use files on a removable volume.")
@@ -217,7 +228,7 @@ struct ApprovalView: View {
             .padding(.top, 6)
         }
         Section(title: "What the helper can do") {
-            Paragraph("It reads a drive’s health data and starts or stops the drive’s own self-tests, and only when this app asks. It quits when it has nothing to do.")
+            Paragraph("It reads a drive’s health data, starts or stops the drive’s own self-tests, and checks that a drive, stick or card can be read. It does so only when this app asks. It quits when it has nothing to do.")
         }
     }
 }
@@ -298,6 +309,7 @@ struct JobView: View {
         case .read: "Reading this drive"
         case .shortTest: "This drive is testing itself"
         case .extendedTest: "This drive is testing itself"
+        case .check: "Reading all of it"
         }
     }
 
@@ -328,7 +340,7 @@ struct JobView: View {
         let current = switch job.progress.step {
         case .starting: 0
         case .unmounting: volume == nil ? 0 : 1        // unmounting is quick; reading follows without a line of its own
-        case .reading: volume == nil ? 0 : 1
+        case .reading, .checking: volume == nil ? 0 : 1
         case .testing, .stopping: names.count - 2
         case .remounting: names.count - 1
         }
@@ -363,7 +375,7 @@ struct NoDrivesView: View {
 
     var body: some View {
         Headline(condition: .unread, symbol: "cable.connector", title: "Plug in a drive",
-                 text: "Connect a SATA drive with a USB adapter, dock or enclosure. It shows up here by itself.")
+                 text: "Connect a SATA drive with a USB adapter, dock or enclosure. It shows up here by itself. So do flash drives and memory cards.")
         DriveDrawing { BlankSpace() }.frame(width: 340)
         Section(title: "Already have a saved report?") {
             Paragraph("Open a folder made with “macsmart read --dump” to see it here. No drive needed.")

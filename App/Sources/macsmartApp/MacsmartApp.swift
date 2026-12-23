@@ -57,9 +57,10 @@ struct DriveCommands: View {
     var body: some View {
         let drive = model.job == nil ? model.selectedDrive : nil
         Button("Read") { drive.map { model.start(.read, on: $0) } }
-            .keyboardShortcut("r").disabled(drive == nil)
-        Button("Run Short Test") { drive.map { model.start(.shortTest, on: $0) } }.disabled(drive == nil)
-        Button("Run Extended Test…") { model.confirmingExtendedTest = true }.disabled(drive == nil)
+            .keyboardShortcut("r").disabled(!model.offersRead(drive))
+        Button("Check That All of It Can Be Read") { drive.map { model.start(.check, on: $0) } }.disabled(drive == nil)
+        Button("Run Short Test") { drive.map { model.start(.shortTest, on: $0) } }.disabled(drive?.kind != .drive)
+        Button("Run Extended Test…") { model.confirmingExtendedTest = true }.disabled(drive?.kind != .drive)
         Divider()
         Button("Stop") { model.stop() }.keyboardShortcut(".").disabled(model.job == nil || model.job?.stopping == true)
         Divider()
@@ -95,7 +96,7 @@ struct MainWindow: View {
 
     private var title: String {
         if let r = model.selectedReport { return ReportText(r.report).model }
-        return model.selectedDrive.map { "Drive in \($0.adapter)" } ?? "macsmart"
+        return model.selectedDrive?.title ?? "macsmart"
     }
 
     private var subtitle: String {
@@ -134,10 +135,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let model = AppDelegate.model, let job = model.job else { return .terminateNow }
         if job.progress.operation != .read {
             let alert = NSAlert()
-            alert.messageText = "Stop the self-test and quit?"
-            alert.informativeText = "\(job.drive.volumeList ?? "The drive") comes back first. The drive isn’t harmed, but the test has to start over next time."
+            let check = job.progress.operation == .check
+            alert.messageText = check ? "Stop the check and quit?" : "Stop the self-test and quit?"
+            alert.informativeText = check ? "Stopping does no harm, but the check has to start over next time."
+                : "\(job.drive.volumeList ?? "The drive") comes back first. The drive isn’t harmed, but the test has to start over next time."
             alert.addButton(withTitle: "Stop and Quit")
-            alert.addButton(withTitle: "Keep Testing")
+            alert.addButton(withTitle: check ? "Keep Checking" : "Keep Testing")
             guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
         }
         model.stop()

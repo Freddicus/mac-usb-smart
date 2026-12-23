@@ -6,11 +6,14 @@
 //
 //   sudo macsmart selftest [<USB serial> | --location 0xLOCATION] [--extended]
 //
+//   sudo macsmart check [diskN | <USB serial> | --location 0xLOCATION]
+//
 //   macsmart show <dump folder>
 //
 // Read-only: only TEST UNIT READY, INQUIRY, REQUEST SENSE, IDENTIFY DEVICE, SMART READ
 // DATA/THRESHOLDS/LOG/RETURN STATUS and READ LOG EXT are ever sent. `selftest` can also
-// start a short or extended self-test, and stop it.
+// start a short or extended self-test, and stop it. `check` sends no commands of its own: it reads
+// the disk through macOS.
 
 import Foundation
 import IOKit
@@ -110,19 +113,21 @@ func exitIfCancelled(releasing adapter: CapturedAdapter? = nil) {
 let usage = """
 usage:
   macsmart list
-      Show USB storage adapters, their USB serial numbers and the disks on them.
+      Show USB drives, flash drives and memory cards: USB serial numbers, disks, and what they are.
 
-  sudo macsmart read [<USB serial> | --location 0xLOCATION] [options]
+  sudo macsmart read [<USB serial> | diskN | --location 0xLOCATION] [options]
       Capture the adapter, read the drive's SMART data, then hand the adapter back to macOS.
       Its volumes are unmounted first (never forced; a busy volume stops the read) and
       mounted again afterwards.
-      With one adapter connected, no serial is needed. Otherwise pick it by USB serial, or by
-      USB location (from `list`) when serials are missing or shared.
+      With one drive connected, no serial is needed. Otherwise pick it by USB serial, by disk
+      (disk4), or by USB location (from `list`) when serials are missing or shared.
+      Flash drives and memory cards have no health data. For those, see `check`.
       --details             every attribute and statistic, not just the summary
       --json                machine-readable report on stdout
       --dump DIR            also save the raw pages to DIR (see `show`)
       --allow-raid-member   proceed even if the drive is in an AppleRAID set (its volume is
                             unmounted too; the set may need a replug afterwards)
+      --anyway              ask even if it looks like a flash drive or a memory card
       --no-unmount          refuse instead of unmounting mounted volumes
       --drivedb FILE        attribute names from this smartmontools drivedb.h
       --no-drivedb          use the built-in generic attribute names
@@ -132,7 +137,12 @@ usage:
       --reconfigure         re-select the USB configuration after capture
       --skip-reset          Bulk-Only only: don't send the reset at start
 
-  sudo macsmart selftest [<USB serial> | --location 0xLOCATION] [--extended] [options]
+  sudo macsmart check [diskN | <USB serial> | --location 0xLOCATION] [--json]
+      Read a whole flash drive, memory card or drive once, and report what can't be read. It writes
+      nothing and unmounts nothing. Takes a few minutes for a small one, hours for a big hard drive.
+      Ctrl-C stops it.
+
+  sudo macsmart selftest [<USB serial> | diskN | --location 0xLOCATION] [--extended] [options]
       Have the drive test itself, then report as `read` does. The short test takes a minute or
       two; the extended test reads the whole drive, which takes hours on a large hard drive.
       The volumes stay unmounted until it ends. Ctrl-C stops the test. Takes the same options as `read`.
@@ -143,21 +153,27 @@ usage:
   macsmart --version
 
 exit codes: 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage, 77 macOS denies access to the drive
+      After `check`: 0 all of it could be read, 4 some of it couldn't, 5 not finished.
 """
 
 // MARK: list
 
 func cmdList() {
-    let adapters = massStorageAdapters()
-    if adapters.isEmpty { print("No USB storage adapters found."); return }
+    let devices = storageDevices()
+    if devices.isEmpty { print("No USB storage adapters found."); return }
     let mounted = mountedBSDNames()
-    for a in adapters {
-        let dupes = adapters.filter { $0.serial == a.serial }.count > 1
-        print(String(format: "%@  %04x:%04x  serial %@  location 0x%08x%@", a.product, a.vendorID, a.productID,
-                     a.serial.isEmpty ? "(none)" : a.serial, a.locationID,
-                     dupes || a.serial.isEmpty ? "  (use --location)" : ""))
+    for a in devices {
+        if a.kind == .builtInCard {
+            print("\(a.name), in the Mac's SD card slot")
+        } else {
+            let dupes = devices.filter { $0.kind != .builtInCard && $0.serial == a.serial }.count > 1
+            print(String(format: "%@  %04x:%04x  serial %@  location 0x%08x%@", a.product, a.vendorID, a.productID,
+                         a.serial.isEmpty ? "(none)" : a.serial, a.locationID,
+                         dupes || a.serial.isEmpty ? "  (use --location)" : ""))
+        }
         for d in a.disks where d.isWhole {
             var notes: [String] = []
+            if a.kind != .drive { notes.append(a.kind.noun) }
             if d.isVirtual {
                 notes.append("virtual disk stacked on this drive")
             } else if a.disks.contains(where: { $0.bsdName.hasPrefix(d.bsdName + "s") && $0.isRAIDSlice }) {
@@ -165,9 +181,50 @@ func cmdList() {
             }
             let m = a.disks.filter { mounted.contains($0.bsdName) && ($0.bsdName == d.bsdName || $0.bsdName.hasPrefix(d.bsdName + "s")) }
             if !m.isEmpty { notes.append("mounted: " + m.map(\.bsdName).joined(separator: ", ")) }
-            print("    \(d.bsdName)\(notes.isEmpty ? "" : "  (" + notes.joined(separator: "; ") + ")")")
+            // The Mac's own slot counts for every card that was in it, so there it says nothing about this one.
+            if d.errors > 0 && a.kind != .builtInCard { notes.append("\(d.errors) read or write errors since it was plugged in") }
+            let size = d.sizeBytes > 0 ? "  \(Fmt.bytes(d.sizeBytes))" : ""
+            print("    \(d.bsdName)\(size)\(notes.isEmpty ? "" : "  (" + notes.joined(separator: "; ") + ")")")
         }
+        if a.wholeDisks.isEmpty && a.kind == .card { print("    no card in it") }
+        if let c = a.card, let facts = cardFacts(c) { print("    " + facts) }
     }
+    let plain = devices.filter { $0.kind != .drive && !$0.wholeDisks.isEmpty }
+    if let first = plain.first?.wholeDisks.first {
+        print("\nFlash drives and memory cards have no health data to read. To see whether all of it can be read:\n  sudo macsmart check \(first.bsdName)")
+    }
+}
+
+/// "made 2016-12, class 10, UHS: SDR104, product ACLCE, maker code 0x03, locked"
+func cardFacts(_ c: CardInfo) -> String? {
+    var facts: [String] = []
+    if let made = c.made { facts.append("made \(made)") }
+    if let s = c.speedClass { facts.append("class \(s)") }
+    if let m = c.speedMode { facts.append(m) }
+    if let p = c.product { facts.append("product \(p)") }
+    if let id = c.makerID { facts.append(String(format: "maker code 0x%02x", id)) }
+    if c.locked { facts.append("its lock switch is on") }
+    return facts.isEmpty ? nil : facts.joined(separator: ", ")
+}
+
+func isDiskName(_ s: String) -> Bool { s.hasPrefix("disk") && s.dropFirst(4).first?.isNumber == true }
+
+/// The device that a disk, or one of its partitions, is on.
+func deviceHolding(_ disk: String) -> AdapterInfo {
+    guard let a = storageDevices().first(where: { $0.disks.contains { $0.bsdName == disk } }) else {
+        fail("\(disk) is not on a USB storage device or a card in the Mac's SD slot (see `macsmart list`)", code: 2)
+    }
+    return a
+}
+
+/// What to tell someone who wants a health report from something that has none.
+func noHealthData(_ devices: [AdapterInfo]) -> String {
+    let disks = devices.flatMap(\.wholeDisks)
+    let looks: [DeviceKind: String] = [.flashDrive: "looks like a flash drive", .card: "holds a memory card, not a drive", .builtInCard: "is not a drive"]
+    let what = devices.count == 1 ? "\(devices[0].name) \(looks[devices[0].kind] ?? "is not a drive"). \(devices[0].kind.noHealthData ?? "")"
+        : "only flash drives and memory cards are connected, and those have no standard way to report their health."
+    guard let disk = disks.first else { return what }
+    return what + "\nTo see whether all of it can be read, which changes nothing on it:\n  sudo macsmart check \(disks.count == 1 ? disk.bsdName : "diskN     (see `macsmart list`)")"
 }
 
 // MARK: read
@@ -184,6 +241,8 @@ struct ReadOptions {
     var format = OutputFormat.summary
     var unmount = true
     var driveDB = DriveDBChoice.automatic
+    /// Ask even a flash drive or a card reader.
+    var anyway = false
     /// `selftest` only.
     var extended = false
 }
@@ -203,6 +262,7 @@ func parseReadOptions(_ args: ArraySlice<String>, selfTest: Bool = false) -> Rea
             guard let loc = Int(digits, radix: 16) else { fail("bad location \(v)") }
             o.location = loc
         case "--allow-raid-member": o.allowRAID = true
+        case "--anyway": o.anyway = true
         case "--details": o.format = .details
         case "--json": o.format = .json
         case "--no-unmount": o.unmount = false
@@ -229,13 +289,26 @@ func parseReadOptions(_ args: ArraySlice<String>, selfTest: Bool = false) -> Rea
         fail("give the adapter's USB serial or --location, not both", code: 2)
     }
     if o.serial.isEmpty && o.location == nil {
-        // No adapter named: fine if there's exactly one.
-        let all = massStorageAdapters()
-        guard all.count == 1 else {
-            fail(all.isEmpty ? "no USB storage adapters found"
-                 : "\(all.count) adapters connected; name one by serial or --location (see `macsmart list`)", code: 2)
+        // No adapter named: fine if there's exactly one, or one that can have health data.
+        let all = storageDevices()
+        let drives = all.filter { $0.kind == .drive }
+        let candidates = drives.isEmpty ? all : drives
+        guard candidates.count == 1 else {
+            if all.isEmpty { fail("no USB storage adapters found", code: 2) }
+            if drives.isEmpty { fail(noHealthData(all), code: 2) }
+            fail("\(drives.count) adapters connected; name one by serial or --location (see `macsmart list`)", code: 2)
         }
-        o.location = Int(all[0].locationID)
+        if candidates[0].kind == .builtInCard { fail(noHealthData(candidates), code: 2) }
+        o.location = candidates[0].locationID
+    } else if isDiskName(o.serial) {
+        let a = deviceHolding(o.serial)
+        if a.kind == .builtInCard { fail(noHealthData([a]), code: 2) }
+        // An adapter only lets its first drive be asked, and that must not pass for another one.
+        if (a.kind == .drive || o.anyway) && !a.reads(o.serial) {
+            fail("can't read \(o.serial) by itself: macsmart reaches only the first drive in an adapter, and \(o.serial) is another one, or a volume on several drives (see `macsmart list`)", code: 2)
+        }
+        o.location = a.locationID
+        o.serial = ""
     }
     return o
 }
@@ -254,10 +327,7 @@ func checkPrivacyPermission(_ ds: [DiskInfo], _ mounted: [Volume]) {
         let fd = open(path, O_RDONLY | O_NONBLOCK)
         if fd >= 0 { close(fd); continue }
         if errno == EPERM {
-            fail("""
-            macOS doesn't let this app use removable volumes, so nothing was touched. Give the app that runs macsmart \
-            (your terminal, say) Full Disk Access in System Settings > Privacy & Security, and try again.
-            """, code: 77)
+            denied()
         }
     }
 }
@@ -420,6 +490,11 @@ func openDrive(_ o: ReadOptions) -> (transport: Transport, unreadDrives: String?
     // Capturing a hub or a keyboard would detach it, and everything behind it.
     guard isMassStorage(service) else {
         fail("\(registryProperty(service, "USB Product Name") as? String ?? "that USB device") is not a USB storage adapter (see `macsmart list`)")
+    }
+    // Taking it offline to ask for something it doesn't have would help nobody.
+    let location = registryProperty(service, "locationID") as? Int
+    if !o.anyway, let a = massStorageAdapters().first(where: { $0.locationID == location }), a.kind != .drive {
+        fail(noHealthData([a]) + "\nTo ask it anyway, add --anyway.", code: 2)
     }
     guard getuid() == 0 else { fail("needs root to capture the adapter: run with sudo") }
     installSignalHandlers()
@@ -607,6 +682,7 @@ let args = CommandLine.arguments
 switch args.dropFirst().first {
 case "list": cmdList()
 case "read": cmdRead(parseReadOptions(args.dropFirst(2)))
+case "check": cmdCheck(args.dropFirst(2))
 case "selftest": cmdSelfTest(parseReadOptions(args.dropFirst(2), selfTest: true))
 case "show": cmdShow(args.dropFirst(2))
 case "-h", "--help", "help", nil: print(usage)

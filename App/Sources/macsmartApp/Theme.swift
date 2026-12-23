@@ -46,31 +46,41 @@ enum Theme {
 /// How a drive is doing, or that nobody has looked. Shape and words carry it, not only color.
 enum Condition: Equatable {
     case unread, busy
+    /// A flash drive or a memory card, before a check.
+    case noHealthData
+    /// A check read all of it, or not.
+    case readable, damaged
     case known(Verdict)
 
     var symbol: String {
         switch self {
         case .unread: "circle.dashed"
         case .busy: "hourglass.circle.fill"
+        case .noHealthData: "minus.circle"
+        // An outline: less of a promise than the filled one of a healthy drive.
+        case .readable: "checkmark.circle"
         case .known(.healthy): "checkmark.circle.fill"
         case .known(.watch): "exclamationmark.triangle.fill"
-        case .known(.failing): "exclamationmark.octagon.fill"
+        case .known(.failing), .damaged: "exclamationmark.octagon.fill"
         case .known(.unknown): "questionmark.circle.fill"
         }
     }
     var color: Color {
         switch self {
         case .busy: Theme.action
-        case .unread, .known(.unknown): Theme.secondary
-        case .known(.healthy): Theme.healthy
+        case .unread, .noHealthData, .known(.unknown): Theme.secondary
+        case .known(.healthy), .readable: Theme.healthy
         case .known(.watch): Theme.watch
-        case .known(.failing): Theme.failing
+        case .known(.failing), .damaged: Theme.failing
         }
     }
     var word: String {
         switch self {
         case .unread: "not read yet"
         case .busy: "in use by macsmart"
+        case .noHealthData: "no health data"
+        case .readable: "all readable"
+        case .damaged: "has unreadable areas"
         case .known(.healthy): "healthy"
         case .known(.watch): "keep an eye on it"
         case .known(.failing): "failing"

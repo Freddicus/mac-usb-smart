@@ -18,7 +18,7 @@ import MacSmartDevices
     private var pending: Task<Void, Never>?
 
     func groups() -> [DriveGroup] {
-        let adapters = massStorageAdapters()
+        let adapters = storageDevices()
         let ours = Set(adapters.flatMap(\.disks).map(\.bsdName))
         // What the kernel already knows, without asking each file system: a network share whose server
         // is gone would keep us waiting. Only our own volumes are asked for their names.

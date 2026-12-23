@@ -73,9 +73,10 @@ struct DriveRow<Label: View, Detail: View>: View {
 
 struct FactGrid: View {
     let facts: [ReportText.Fact]
+    var columns = 2
 
     var body: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 24, alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)],
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 24, alignment: .topLeading), count: columns),
                   alignment: .leading, spacing: 22) {
             ForEach(facts) { f in
                 VStack(alignment: .leading, spacing: 2) {

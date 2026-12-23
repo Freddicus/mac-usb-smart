@@ -34,10 +34,13 @@ private extension DriveReport {
 /// MACSMART_LOOK=light or dark overrides the system's appearance. MACSMART_PICTURE=file.png saves a
 /// picture of the window and quits, which works even while the Mac is locked; MACSMART_SIZE=760x520
 /// sets the window's size first, and MACSMART_FRONT=1 brings it to the front, for a picture of an active window.
-/// Screens: healthy, unread, watch, failing, unknown, reading, testing, approval, privacy, error, empty, readings.
+/// Screens: healthy, unread, watch, failing, unknown, reading, testing, approval, privacy, error, empty, readings,
+/// and with a flash drive and two cards: stick, card, reader, checking, checked, damaged.
+/// "unreadable" is a drive with a healthy report that a check couldn't read all of.
 @MainActor final class Demo: DeviceSource, DriveReader {
     let screen: String
     let fixtures: URL
+    private var hasMedia: Bool { ["stick", "card", "reader", "checking", "checked", "damaged"].contains(screen) }
     var state: HelperState { screen == "approval" ? .needsApproval : screen == "unread" ? .notInstalled : .ready }
 
     static func fromEnvironment() -> Demo? {
@@ -95,11 +98,35 @@ private extension DriveReport {
         }
         default: save("transcend-ssd220s", key: "B"); save("crucial-m4", key: "A")
         }
+        if screen == "checked" || screen == "damaged", let stick = groups().flatMap(\.drives).first(where: { $0.kind == .flashDrive }) {
+            var r = ReadCheck.Result()
+            r.bytesRead = stick.capacity
+            r.seconds = 412
+            if screen == "damaged" {
+                r.unreadable = [.init(offset: 9_400_000_000, length: 131_072), .init(offset: 41_000_000_000, length: 65_536)]
+                r.slow = [.init(offset: 9_300_000_000, length: 1 << 20)]
+            }
+            let report = ReadCheckReport(device: .init(kind: .flashDrive, name: stick.title, disk: stick.disk, capacityBytes: stick.capacity), result: r)
+            try? store.save(report, date: Date().addingTimeInterval(-7200), driveKey: stick.key)
+        }
+        if screen == "unreadable", let drive = groups().first?.drives.first {
+            var r = ReadCheck.Result()
+            r.bytesRead = drive.capacity - 65_536
+            r.seconds = 1130
+            r.unreadable = [.init(offset: 9_400_000_000, length: 65_536)]
+            let report = ReadCheckReport(device: .init(kind: .drive, name: drive.title, disk: drive.disk, capacityBytes: drive.capacity), result: r)
+            try? store.save(report, date: Date().addingTimeInterval(-7200), driveKey: drive.key)
+        }
         let model = AppModel(devices: self, reader: self, store: store)
         if let drive = model.drives.first(where: { ["unread", "reading", "approval", "privacy", "error"].contains(screen) == ($0.key?.hasPrefix("B@") == true) }) {
             model.selection = .drive(drive.id)
             if ["reading", "error", "approval", "privacy"].contains(screen) { model.start(.read, on: drive) }
             if screen == "testing" { model.start(.extendedTest, on: drive) }
+        }
+        let kind: DeviceKind = screen == "card" ? .builtInCard : screen == "reader" ? .card : .flashDrive
+        if hasMedia, let drive = model.drives.first(where: { $0.kind == kind }) {
+            model.selection = .drive(drive.id)
+            if screen == "checking" { model.start(.check, on: drive) }
         }
         if let look = ProcessInfo.processInfo.environment["MACSMART_LOOK"] {
             DispatchQueue.main.async { NSApp.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua) }
@@ -140,6 +167,21 @@ private extension DriveReport {
                 DiskInfo(bsdName: "disk9s1", content: "", isWhole: false, isVirtual: true),
             ], raidSets: ["SET"])
         }
+        if hasMedia {
+            func disks(_ n: Int, _ size: UInt64, errors: UInt64 = 0) -> [DiskInfo] {
+                [DiskInfo(bsdName: "disk\(n)", content: "", isWhole: true, isVirtual: false, sizeBytes: size, errors: errors),
+                 DiskInfo(bsdName: "disk\(n)s1", content: "", isWhole: false, isVirtual: false, uuid: "M\(n)")]
+            }
+            let card = CardInfo(makerID: 3, product: "EXMPL", type: "SDXC", made: "2021-04", serial: 1, speedClass: 10, speedMode: "UHS: SDR104", locked: true)
+            let media = [
+                adapter(1, 256_060_514_304, "A"),
+                AdapterInfo(product: "SD card slot", vendorID: 0, productID: 0, serial: "", locationID: 0, disks: disks(5, 63_864_569_856), kind: .builtInCard, card: card),
+                AdapterInfo(product: "Flash Drive", vendorID: 0x1234, productID: 0x5678, serial: "", locationID: 6,
+                            disks: disks(6, 64_160_000_000, errors: screen == "damaged" ? 7 : 0), kind: .flashDrive, vendor: "Example", linkSpeed: 5_000_000_000),
+                AdapterInfo(product: "USB 3.0 Card Reader", vendorID: 0x1234, productID: 0x9abc, serial: "", locationID: 7, disks: disks(7, 31_400_000_000), kind: .card, linkSpeed: 5_000_000_000),
+            ]
+            return DriveList.groups(adapters: media, mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/"), "disk5s1": MountedVolume(name: "CAMERA", path: "/"), "disk6s1": MountedVolume(name: "Travel", path: "/")])
+        }
         return DriveList.groups(adapters: [adapter(1, screen == "failing" ? 1_000_204_886_016 : 256_060_514_304, "A"), adapter(2, 480_103_981_056, "B")], mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/")])
     }
     func watch(_ changed: @escaping @MainActor () -> Void) {}
@@ -147,6 +189,11 @@ private extension DriveReport {
     func openApprovalSettings() {}
     func stop() {}
     func run(_ request: HelperRequest, progress: @escaping @MainActor (String) -> Void) async -> HelperReply {
+        if request.operation == .check {
+            progress("Reading all of Example Flash Drive (disk6, 64.2 GB).")
+            progress("  38% read")
+            try? await Task.sleep(nanoseconds: 3_600_000_000_000)
+        }
         progress("Unmounting Jam Pool (/Volumes/Jam Pool)...")
         if screen == "privacy" { return HelperReply(outcome: .denied) }
         if screen == "error" {

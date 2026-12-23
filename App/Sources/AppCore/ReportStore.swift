@@ -67,6 +67,17 @@ public struct SavedReport: Equatable, Sendable, Identifiable {
     }
 }
 
+public struct SavedCheck: Equatable, Sendable {
+    public let date: Date
+    public let driveKey: String?
+    public let report: ReadCheckReport
+    public init(date: Date, driveKey: String?, report: ReadCheckReport) {
+        self.date = date
+        self.driveKey = driveKey
+        self.report = report
+    }
+}
+
 public struct ReportStore: Sendable {
     public let directory: URL
 
@@ -120,6 +131,32 @@ public struct ReportStore: Sendable {
                   let j = try? Data(contentsOf: folder.appendingPathComponent("report.json")),
                   let report = try? JSONDecoder().decode(DriveReport.self, from: j) else { return nil }
             return SavedReport(folder: folder, date: info.date, driveKey: info.driveKey, adapter: info.adapter, report: report)
+        }.sorted { $0.date > $1.date }
+    }
+
+    // Read checks are small, and have no pages: one file each, in a folder of their own.
+
+    private struct CheckFile: Codable {
+        var version = 1
+        var date: Date
+        var driveKey: String?
+        var report: ReadCheckReport
+    }
+    private var checkFolder: URL { directory.appendingPathComponent("Checks", isDirectory: true) }
+
+    public func save(_ report: ReadCheckReport, date: Date, driveKey: String?) throws {
+        let mode: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+        try FileManager.default.createDirectory(at: checkFolder, withIntermediateDirectories: true, attributes: mode)
+        let data = try JSONEncoder().encode(CheckFile(date: date, driveKey: driveKey, report: report))
+        try data.write(to: checkFolder.appendingPathComponent(UUID().uuidString + ".json"), options: .atomic)
+    }
+
+    /// Newest first. Anything unreadable is skipped.
+    public func checks() -> [SavedCheck] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: checkFolder, includingPropertiesForKeys: nil)) ?? []
+        return files.compactMap { file -> SavedCheck? in
+            guard let d = try? Data(contentsOf: file), let c = try? JSONDecoder().decode(CheckFile.self, from: d) else { return nil }
+            return SavedCheck(date: c.date, driveKey: c.driveKey, report: c.report)
         }.sorted { $0.date > $1.date }
     }
 

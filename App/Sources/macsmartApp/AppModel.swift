@@ -5,12 +5,13 @@ import MacSmartDevices
 import SwiftUI
 
 @MainActor final class AppModel: ObservableObject {
-    enum Selection: Hashable { case drive(UInt32), saved(URL) }
+    enum Selection: Hashable { case drive(UInt64), saved(URL) }
 
     struct Job {
         let drive: DriveInfo
-        /// This drive and the others of its set: macOS can't see their disks for now.
-        let away: Set<UInt32>
+        /// This drive and the others of its set: macOS can't see their disks for now. Empty during a check,
+        /// which leaves everything where it is.
+        let away: Set<UInt64>
         var progress: JobProgress
         let started = Date()
         var stopping = false
@@ -22,7 +23,7 @@ import SwiftUI
     /// What the user has to do in System Settings before a drive can be read.
     struct Blocked: Equatable {
         enum Why { case approval, privacy }
-        var drive: UInt32
+        var drive: UInt64
         var why: Why
     }
 
@@ -34,7 +35,7 @@ import SwiftUI
     @Published var selection: Selection?
     @Published private(set) var job: Job?
     /// Until the drive's next read.
-    @Published private(set) var troubles: [UInt32: Trouble] = [:]
+    @Published private(set) var troubles: [UInt64: Trouble] = [:]
     @Published private(set) var helper = HelperState.notInstalled
     @Published private(set) var blocked: Blocked?
     /// The report whose readings are open. It stays open when the drive is unplugged.
@@ -42,10 +43,13 @@ import SwiftUI
     @Published var confirmingExtendedTest = false
     /// Reports from this session, by where the drive is plugged in; gone when it's unplugged. For drives
     /// that have no key, or the same one as another.
-    private var here: [UInt32: SavedReport] = [:]
+    private var here: [UInt64: SavedReport] = [:]
+    /// Newest first.
+    @Published private(set) var checks: [SavedCheck] = []
+    private var checksHere: [UInt64: SavedCheck] = [:]
     /// After a job macOS needs a moment to find the drives again. Until then they stay on screen.
     var settleTime: TimeInterval = 10
-    private var returning: (drives: Set<UInt32>, until: Date)?
+    private var returning: (drives: Set<UInt64>, until: Date)?
 
     private let devices: DeviceSource
     private let reader: DriveReader
@@ -56,6 +60,7 @@ import SwiftUI
         self.reader = reader
         self.store = store
         saved = store.all()
+        checks = store.checks()
         refresh()
         devices.watch { [weak self] in self?.refresh() }
     }
@@ -97,9 +102,36 @@ import SwiftUI
         return opened + past
     }
 
+    /// The last time all of it was read.
+    func check(_ drive: DriveInfo) -> SavedCheck? {
+        func related(_ key: String?) -> Bool { key.flatMap { k in drive.key.map { DriveList.sameDevice(k, $0) } } ?? false }
+        // Not if another device is in that place now.
+        let mine = checksHere[drive.id].flatMap {
+            $0.report.device.capacityBytes == drive.capacity && ($0.driveKey == nil || drive.key == nil || related($0.driveKey)) ? $0 : nil
+        }
+        guard drives.filter({ related($0.key) }).count == 1, let kept = checks.first(where: { related($0.driveKey) }) else { return mine }
+        return mine.map { $0.date > kept.date ? $0 : kept } ?? kept
+    }
+
+    /// What to say first about a drive that a check couldn't read all of, unless its own report is worse.
+    func damage(_ drive: DriveInfo) -> CheckText? {
+        guard let report = check(drive)?.report, report.outcome == .errors,
+              latest(drive).map({ ReportText($0.report).verdict }) != .failing else { return nil }
+        return CheckText(report)
+    }
+
+    /// Whether the Drive menu offers a read. For a flash drive only its page does, which says what it takes.
+    func offersRead(_ drive: DriveInfo?) -> Bool { drive?.kind == .drive }
+
     func condition(_ drive: DriveInfo) -> Condition {
         if job?.drive.id == drive.id { return .busy }
-        return latest(drive).map { .known(ReportText($0.report).verdict) } ?? .unread
+        let verdict = latest(drive).map { ReportText($0.report).verdict }
+        if damage(drive) != nil { return .damaged }
+        // One good drive doesn't speak for the others in its dock.
+        let readable = check(drive)?.report.outcome == .passed && drive.drivesInAdapter == 1
+        if let verdict, verdict != .unknown || !readable { return .known(verdict) }
+        if readable { return .readable }
+        return drive.kind == .drive ? .unread : .noHealthData
     }
 
     func refresh() {
@@ -114,7 +146,7 @@ import SwiftUI
             if missing.isEmpty || moved || Date() >= r.until { returning = nil }
         }
         // Drives we took, or that aren't all back yet, stay as they were. The others come and go.
-        let held = job?.away ?? returning?.drives ?? []
+        let held = (job?.away ?? []).union(returning?.drives ?? [])
         if !held.isEmpty {
             let others = now.compactMap { g -> DriveGroup? in
                 let rest = g.drives.filter { !held.contains($0.id) }
@@ -128,6 +160,7 @@ import SwiftUI
         }
         groups = now
         here = here.filter { present.contains($0.key) }
+        checksHere = checksHere.filter { present.contains($0.key) }
         troubles = troubles.filter { present.contains($0.key) }
         if let b = blocked, !present.contains(b.drive) { blocked = nil }
         switch selection {
@@ -143,7 +176,7 @@ import SwiftUI
         guard job == nil else { return }
         troubles[drive.id] = nil
         blocked = nil
-        let away = Set(groups.first { $0.drives.contains(drive) }?.drives.map(\.id) ?? [drive.id])
+        let away = operation == .check ? [] : Set(groups.first { $0.drives.contains(drive) }?.drives.map(\.id) ?? [drive.id])
         job = Job(drive: drive, away: away, progress: JobProgress(operation: operation))
         Task { await perform(operation, on: drive) }
     }
@@ -157,6 +190,10 @@ import SwiftUI
         if !missing.isEmpty {
             let before = troubles[drive.id].map { $0.title + ". " + $0.text + "\n" } ?? ""
             troubles[drive.id] = Trouble(title: "Not everything came back", text: before + missing.map(ReportText.sentence).joined(separator: "\n"))
+        }
+        guard job?.away.isEmpty == false else {          // it never left
+            job = nil
+            return refresh()
         }
         // With a volume missing its drive may be too, and then there is something to read about it.
         let wait = missing.isEmpty ? settleTime : settleTime * 12
@@ -180,17 +217,36 @@ import SwiftUI
             return
         }
         guard job?.stopping != true else { return }          // stopped before there was anything to stop
-        let request = HelperRequest(operation: operation, location: drive.location, includeRAIDSet: drive.inRAIDSet)
+        let request: HelperRequest
+        if operation == .check {
+            guard let number = UInt16(drive.disk.dropFirst(4)) else { return }
+            request = HelperRequest(checkDisk: number)
+        } else {
+            request = HelperRequest(operation: operation, location: drive.location, includeRAIDSet: drive.inRAIDSet, anyway: drive.kind != .drive)
+        }
         let reply = await reader.run(request) { [weak self] in self?.job?.progress.take($0) }
-        func failed(_ why: String) { troubles[drive.id] = Trouble(title: "The last read didn’t work", text: why) }
+        func failed(_ why: String) {
+            troubles[drive.id] = Trouble(title: operation == .check ? "The check didn’t work" : "The last read didn’t work", text: why)
+        }
         switch reply.outcome {
         case .stopped: break
         case .denied: blocked = Blocked(drive: drive.id, why: .privacy)
         case .failed: failed(ReportText.sentence(reply.message ?? "The read failed."))
+        case .report where operation == .check:
+            // The number may have gone to another disk since the click.
+            guard let done = reply.report.flatMap({ try? ReadCheckReport(json: $0) }),
+                  done.device.disk == drive.disk, done.device.capacityBytes == drive.capacity else {
+                return failed("macsmart couldn’t tell which disk was checked. Try it again.")
+            }
+            keep(done, of: drive)
         case .report:
             let names = await Task.detached { (try? DriveDBLoader.load(.automatic)) ?? .generic(note: nil) }.value
             guard let done = CompletedRead(reply, names: names) else { return failed("macsmart couldn’t make sense of what the drive sent.") }
-            if let why = ReportText.failure(done.report) { return failed(why) }
+            if let why = ReportText.failure(done.report) {
+                guard drive.kind != .drive, !done.report.adapterSilent else { return failed(why) }
+                troubles[drive.id] = Trouble(title: "It has no health data", text: "macsmart asked, and got none. That’s normal for a \(drive.kind.noun).")
+                return
+            }
             keep(done, of: drive)
         }
     }
@@ -217,6 +273,24 @@ import SwiftUI
         }
         saved.insert(report, at: 0)
         here[drive.id] = report
+    }
+
+    private func keep(_ done: ReadCheckReport, of drive: DriveInfo) {
+        // Like a poor read: a check that was cut short must not hide what a whole one found.
+        let here = drives.contains { $0.id == drive.id && $0.disk == drive.disk && $0.capacity == drive.capacity }
+        let before = check(drive)?.report.outcome
+        if done.outcome == .incomplete, (before != nil && before != .incomplete) || (!here && drive.key == nil) {
+            troubles[drive.id] = Trouble(title: "The check didn’t finish", text: CheckText(done).explanation
+                + (before == nil || before == .incomplete ? "" : " What you see here is the check before it."))
+            return
+        }
+        let check = SavedCheck(date: Date(), driveKey: drive.key, report: done)
+        checks.insert(check, at: 0)
+        if here { checksHere[drive.id] = check }         // or something else is in that place now
+        guard drive.key != nil else { return }           // nothing could find it again
+        do { try store.save(done, date: check.date, driveKey: drive.key) } catch {
+            troubles[drive.id] = Trouble(title: "This result couldn’t be saved", text: "It’s here until you quit macsmart. " + error.localizedDescription)
+        }
     }
 
     func dismissBlocked() { blocked = nil }

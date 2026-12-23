@@ -33,34 +33,49 @@ public enum HelperNames {
 }
 
 public struct HelperRequest: Codable, Equatable, Sendable {
-    public enum Operation: String, Codable, Sendable { case read, shortTest, extendedTest }
+    public enum Operation: String, Codable, Sendable { case read, shortTest, extendedTest, check }
     public var operation: Operation
     /// The adapter's USB location, from `massStorageAdapters()`.
     public var location: UInt32
     /// The user agreed to take the drive's AppleRAID set offline for this.
     public var includeRAIDSet: Bool
+    /// For a check, which goes by the disk's number: a card in the Mac's own slot has no USB location.
+    public private(set) var disk: UInt16?
+    /// Ask for health data even if it looks like a flash drive.
+    public private(set) var anyway: Bool?
 
-    public init(operation: Operation, location: UInt32, includeRAIDSet: Bool) {
+    public init(operation: Operation, location: UInt32, includeRAIDSet: Bool, anyway: Bool = false) {
         self.operation = operation
         self.location = location
         self.includeRAIDSet = includeRAIDSet
+        self.anyway = anyway ? true : nil
+    }
+
+    public init(checkDisk disk: UInt16) {
+        self.init(operation: .check, location: 0, includeRAIDSet: false)
+        self.disk = disk
     }
 
     struct TooLong: Error {}
+    struct NoDisk: Error {}
 
     public init(decoding message: Data) throws {
         guard message.count <= 1024 else { throw TooLong() }
         self = try JSONDecoder().decode(HelperRequest.self, from: message)
+        if operation == .check && disk == nil { throw NoDisk() }
     }
 
     public func encoded() throws -> Data { try JSONEncoder().encode(self) }
 
     /// `--no-drivedb`: root has no business parsing a file that users can edit. The app adds the names.
     public func arguments(dumpDirectory: String) -> [String] {
+        // The command itself refuses anything that isn't a USB storage device or a memory card.
+        if operation == .check { return ["check", "disk\(disk ?? .max)", "--json"] }
         var a = [operation == .read ? "read" : "selftest", "--location", String(format: "0x%08x", location),
                  "--json", "--no-drivedb", "--dump", dumpDirectory]
         if operation == .extendedTest { a.append("--extended") }
         if includeRAIDSet { a.append("--allow-raid-member") }
+        if anyway == true { a.append("--anyway") }
         return a
     }
 }
@@ -80,7 +95,7 @@ public struct HelperReply: Codable, Equatable, Sendable {
         }
     }
     public var outcome: Outcome
-    /// The command's JSON report.
+    /// The command's JSON report; a `ReadCheckReport` after a check.
     public var report: Data?
     /// The raw pages it saved, by file name.
     public var pages: [String: Data]

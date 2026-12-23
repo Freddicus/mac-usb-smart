@@ -3,6 +3,7 @@
 
 import Foundation
 import IOKit
+import MacSmartCore
 
 public func registryProperty(_ entry: io_registry_entry_t, _ key: String) -> Any? {
     IORegistryEntryCreateCFProperty(entry, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
@@ -48,9 +49,17 @@ public struct AdapterInfo: Equatable, Sendable {
     public let raidSets: Set<String>
     /// Member UUIDs of this adapter's drive in those sets.
     public let raidMembers: Set<String>
+    public let kind: DeviceKind
+    /// The maker's name, if the device gives one.
+    public let vendor: String
+    /// Bits per second, as negotiated; 0 if unknown.
+    public let linkSpeed: UInt64
+    /// For a card in the Mac's own slot, which isn't a USB device: the IDs and the location are 0.
+    public let card: CardInfo?
 
     public init(product: String, vendorID: Int, productID: Int, serial: String, locationID: Int,
-                disks: [DiskInfo], raidSets: Set<String> = [], raidMembers: Set<String> = []) {
+                disks: [DiskInfo], raidSets: Set<String> = [], raidMembers: Set<String> = [],
+                kind: DeviceKind = .drive, vendor: String = "", linkSpeed: UInt64 = 0, card: CardInfo? = nil) {
         self.product = product
         self.vendorID = vendorID
         self.productID = productID
@@ -59,6 +68,29 @@ public struct AdapterInfo: Equatable, Sendable {
         self.disks = disks
         self.raidSets = raidSets
         self.raidMembers = raidMembers
+        self.kind = kind
+        self.vendor = vendor
+        self.linkSpeed = linkSpeed
+        self.card = card
+    }
+
+    /// The disks themselves, by slot, without partitions and what is stacked on them.
+    public var wholeDisks: [DiskInfo] { disks.filter { $0.isWhole && !$0.isVirtual }.sorted { $0.unit < $1.unit } }
+
+    /// Whether `read` would be about the drive that this disk is on. Only the first drive in an adapter can be
+    /// asked, and a disk that is stacked on several (AppleRAID) is no single one of them.
+    public func reads(_ bsdName: String) -> Bool {
+        let whole = wholeDisks
+        guard let first = whole.first, first.unit == 0, let named = disks.first(where: { $0.bsdName == bsdName }) else { return false }
+        if named.isVirtual { return whole.count == 1 && raidSets.isEmpty }
+        return bsdName == first.bsdName || bsdName.hasPrefix(first.bsdName + "s")
+    }
+
+    /// "Samsung Flash Drive FIT", "SanDisk SDXC card". Some makers put their name in both fields.
+    public var name: String {
+        if let card { return card.name }
+        let p = product.trimmingCharacters(in: .whitespaces), v = vendor.trimmingCharacters(in: .whitespaces)
+        return kind != .flashDrive || v.isEmpty || p.lowercased().hasPrefix(v.lowercased()) ? p : v + " " + p
     }
 }
 
@@ -73,9 +105,17 @@ public struct DiskInfo: Equatable, Sendable {
     public let uuid: String?
     /// A Time Machine volume (APFS). macOS keeps apps out of those unless they have Full Disk Access.
     public let isBackup: Bool
+    /// The device says that its medium can be taken out. Flash drives say it too.
+    public let isRemovable: Bool
+    public let isWritable: Bool
+    /// Reads and writes that failed for good, as counted by macOS since the device was plugged in. For the
+    /// Mac's own slot it's since the Mac started, for every card that was in it. Whole disks only.
+    public let errors: UInt64
+    /// Which slot or bay of the device it is in (the SCSI logical unit number).
+    public let unit: Int
 
     public init(bsdName: String, content: String, isWhole: Bool, isVirtual: Bool, sizeBytes: UInt64 = 0, uuid: String? = nil,
-                isBackup: Bool = false) {
+                isBackup: Bool = false, isRemovable: Bool = false, isWritable: Bool = true, errors: UInt64 = 0, unit: Int = 0) {
         self.bsdName = bsdName
         self.content = content
         self.isWhole = isWhole
@@ -83,6 +123,10 @@ public struct DiskInfo: Equatable, Sendable {
         self.sizeBytes = sizeBytes
         self.uuid = uuid
         self.isBackup = isBackup
+        self.isRemovable = isRemovable
+        self.isWritable = isWritable
+        self.errors = errors
+        self.unit = unit
     }
 
     /// Partition types macOS uses for AppleRAID members (MBR/APM names and GPT GUIDs,
@@ -107,9 +151,23 @@ public func disks(under entry: io_registry_entry_t) -> [DiskInfo] {
                             isVirtual: hasAncestor(e, below: entry) { $0.hasPrefix("AppleRAID") || $0.hasPrefix("AppleAPFS") || $0.hasPrefix("CoreStorage") },
                             sizeBytes: (registryProperty(e, "Size") as? NSNumber)?.uint64Value ?? 0,
                             uuid: registryProperty(e, "UUID") as? String,
-                            isBackup: (registryProperty(e, "Role") as? [String])?.contains("Backup") ?? false))
+                            isBackup: (registryProperty(e, "Role") as? [String])?.contains("Backup") ?? false,
+                            isRemovable: registryProperty(e, "Removable") as? Bool ?? false,
+                            isWritable: registryProperty(e, "Writable") as? Bool ?? true,
+                            errors: ioErrors(above: e),
+                            unit: (IORegistryEntrySearchCFProperty(e, kIOServicePlane, "SCSI Logical Unit Number" as CFString, kCFAllocatorDefault,
+                                                                   IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents)) as? NSNumber)?.intValue ?? 0))
     }
     return out
+}
+
+/// From the statistics that macOS keeps in the driver right above a whole disk; 0 for anything else.
+private func ioErrors(above media: io_registry_entry_t) -> UInt64 {
+    var parent: io_registry_entry_t = 0
+    guard IORegistryEntryGetParentEntry(media, kIOServicePlane, &parent) == KERN_SUCCESS else { return 0 }
+    defer { IOObjectRelease(parent) }
+    guard let s = registryProperty(parent, "Statistics") as? [String: Any] else { return 0 }
+    return ["Errors (Read)", "Errors (Write)"].reduce(0) { $0 + ((s[$1] as? NSNumber)?.uint64Value ?? 0) }
 }
 
 public func raidSetUUIDs(under entry: io_registry_entry_t) -> Set<String> {
@@ -193,17 +251,78 @@ public func massStorageAdapters() -> [AdapterInfo] {
     while case let dev = IOIteratorNext(iter), dev != 0 {
         defer { IOObjectRelease(dev) }
         guard isMassStorage(dev) else { continue }
+        let product = registryProperty(dev, "USB Product Name") as? String ?? "?"
+        let vendor = registryProperty(dev, "USB Vendor Name") as? String ?? ""
+        let found = disks(under: dev)
+        let units = logicalUnits(under: dev)
+        let media = found.filter { $0.isWhole && !$0.isVirtual }
+        let removable: Bool? = media.isEmpty ? nil : media.contains(where: \.isRemovable)
         out.append(AdapterInfo(
-            product: registryProperty(dev, "USB Product Name") as? String ?? "?",
+            product: product,
             vendorID: registryProperty(dev, "idVendor") as? Int ?? 0,
             productID: registryProperty(dev, "idProduct") as? Int ?? 0,
             serial: registryProperty(dev, "USB Serial Number") as? String ?? "",
             locationID: registryProperty(dev, "locationID") as? Int ?? 0,
-            disks: disks(under: dev),
+            disks: found,
             raidSets: raidSetUUIDs(under: dev),
-            raidMembers: raidMemberUUIDs(under: dev)))
+            raidMembers: raidMemberUUIDs(under: dev),
+            kind: DeviceKind.classify(names: [product, vendor] + units.names, removable: removable, uas: units.uas, slots: units.count),
+            vendor: vendor,
+            linkSpeed: (registryProperty(dev, "UsbLinkSpeed") as? NSNumber)?.uint64Value ?? 0))
     }
     return out
+}
+
+/// The SCSI logical units of a USB storage device: a card reader has one for each slot, card or no card.
+private func logicalUnits(under dev: io_registry_entry_t) -> (count: Int, names: [String], uas: Bool) {
+    var count = 0, names: [String] = [], uas = false
+    forEachDescendant(of: dev) { e in
+        let kind = registryClass(e)
+        if kind.contains("UAS") { uas = true }
+        guard kind == "IOBlockStorageServices" else { return }
+        count += 1
+        let c = registryProperty(e, "Device Characteristics") as? [String: Any]
+        names += ["Vendor Name", "Product Name"].compactMap { c?[$0] as? String }
+    }
+    return (count, names, uas)
+}
+
+/// The Mac's own SD slot, if there is a card in it. Older Macs have a USB reader inside instead, which
+/// `massStorageAdapters` finds.
+public func builtInCards() -> [AdapterInfo] {
+    var out: [AdapterInfo] = []
+    var iter: io_iterator_t = 0
+    guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOBlockStorageDevice"), &iter) == KERN_SUCCESS else { return out }
+    defer { IOObjectRelease(iter) }
+    while case let slot = IOIteratorNext(iter), slot != 0 {
+        defer { IOObjectRelease(slot) }
+        let how = registryProperty(slot, "Protocol Characteristics") as? [String: Any]
+        guard how?["Physical Interconnect"] as? String == "Secure Digital" else { continue }
+        let found = disks(under: slot)
+        guard found.contains(where: \.isWhole) else { continue }
+        func above(_ key: String) -> Any? {
+            IORegistryEntrySearchCFProperty(slot, kIOServicePlane, key as CFString, kCFAllocatorDefault,
+                                            IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents))
+        }
+        let card = (above("Card Characteristics") as? [String: Any]).map { CardInfo(characteristics: $0, speedMode: above("Speed Mode") as? String) }
+        out.append(AdapterInfo(product: "SD card slot", vendorID: 0, productID: 0, serial: "", locationID: 0, disks: found,
+                               kind: .builtInCard, card: card ?? CardInfo()))
+    }
+    return out
+}
+
+/// Everything macsmart can do something with, drives first.
+public func storageDevices() -> [AdapterInfo] {
+    let all = massStorageAdapters()
+    return all.filter { $0.kind == .drive } + builtInCards() + all.filter { $0.kind != .drive }
+}
+
+/// Whether a disk is still there. After it was pulled out, reads fail like those of a bad one.
+public func diskExists(_ bsdName: String) -> Bool {
+    let e = IOServiceGetMatchingService(kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, bsdName))
+    guard e != 0 else { return false }
+    IOObjectRelease(e)
+    return true
 }
 
 public enum DeviceMatch {

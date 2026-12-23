@@ -13,6 +13,19 @@ import Testing
     func groups() -> [DriveGroup] { DriveList.groups(adapters: adapters, mounted: ["disk4s1": MountedVolume(name: "Photos", path: "/Volumes/Photos")]) }
     func watch(_ changed: @escaping @MainActor () -> Void) { self.changed = changed }
 
+    /// Cards in the slots of one reader, without a key.
+    func plugInReader(_ location: Int, slots: [Int]) {
+        adapters.append(AdapterInfo(product: "Card Reader", vendorID: 1, productID: 2, serial: "", locationID: location,
+                                    disks: slots.map { DiskInfo(bsdName: "disk\(20 + $0)", content: "", isWhole: true, isVirtual: false, sizeBytes: 9, unit: $0) },
+                                    kind: .card))
+    }
+    /// A flash drive: one partition, 9 bytes.
+    func plugInStick(_ location: Int, key: String?) {
+        adapters.append(AdapterInfo(product: "Stick", vendorID: 1, productID: 2, serial: "", locationID: location,
+                                    disks: [DiskInfo(bsdName: "disk\(location + 3)", content: "", isWhole: true, isVirtual: false, sizeBytes: 9),
+                                            DiskInfo(bsdName: "disk\(location + 3)s1", content: "", isWhole: false, isVirtual: false, uuid: key)],
+                                    kind: .flashDrive))
+    }
     func plugIn(_ location: Int, key: String?) {
         let part = DiskInfo(bsdName: "disk\(location + 3)s1", content: "", isWhole: false, isVirtual: false, uuid: key)
         adapters.append(AdapterInfo(product: "Adapter \(location)", vendorID: 1, productID: 2, serial: "", locationID: location,
@@ -53,7 +66,7 @@ import Testing
         for _ in 0..<500 where !what() { try? await Task.sleep(nanoseconds: 10_000_000) }
         #expect(what(), "timed out")
     }
-    func read(_ location: UInt32 = 1, _ reply: HelperReply) async {
+    func read(_ location: UInt64 = 1, _ reply: HelperReply) async {
         model.start(.read, on: model.drives.first { $0.id == location }!)
         await until { reader.isRunning }
         reader.finish(reply)
@@ -330,4 +343,205 @@ import Testing
     b.devices.changed?()
     #expect(b.model.absent.count == 1)
     #expect(AppModel(devices: b.devices, reader: b.reader, store: b.store).absent.count == 1)
+}
+
+private func checked(disk: String = "disk4", size: UInt64 = 9, _ change: (inout ReadCheck.Result) -> Void = { _ in }) -> HelperReply {
+    var r = ReadCheck.Result()
+    r.bytesRead = size
+    r.seconds = 3
+    change(&r)
+    let report = ReadCheckReport(device: .init(kind: .flashDrive, name: "Stick", disk: disk, capacityBytes: size), result: r)
+    return HelperReply(outcome: .report, report: Data(report.renderJSON().utf8))
+}
+@MainActor private extension Bench {
+    func check(_ reply: HelperReply) async {
+        model.start(.check, on: model.drives[0])
+        await until { reader.isRunning }
+        reader.finish(reply)
+        await until { model.job == nil }
+    }
+}
+
+@MainActor @Test func aStickIsNotAskedForHealthDataButCanBeChecked() async {
+    let b = Bench()
+    b.devices.plugInStick(1, key: "K")
+    b.model.refresh()
+    #expect(b.model.condition(b.model.drives[0]) == .noHealthData)
+    await b.check(checked())
+    #expect(b.reader.requests == [HelperRequest(checkDisk: 4)])
+    #expect(b.model.condition(b.model.drives[0]) == .readable)
+    #expect(b.model.check(b.model.drives[0])?.report.outcome == .passed)
+    // Another launch still knows.
+    let later = AppModel(devices: b.devices, reader: b.reader, store: b.store)
+    #expect(later.condition(later.drives[0]) == .readable)
+    #expect(later.absent.isEmpty)
+}
+
+@MainActor @Test func unreadableAreasShowUntilACheckPasses() async {
+    let b = Bench()
+    b.devices.plugInStick(1, key: "K")
+    b.model.refresh()
+    await b.check(checked { $0.unreadable = [.init(offset: 0, length: 4)] })
+    #expect(b.model.condition(b.model.drives[0]) == .damaged)
+    await b.check(checked())
+    #expect(b.model.condition(b.model.drives[0]) == .readable)
+}
+
+@MainActor @Test func aStickPulledOutDuringItsCheckIsGoneAtOnce() async {
+    let b = Bench()
+    b.devices.plugInStick(1, key: "K")
+    b.model.refresh()
+    b.model.start(.check, on: b.model.drives[0])
+    await b.until { b.reader.isRunning }
+    #expect(b.model.job?.away.isEmpty == true)
+    b.devices.adapters = []
+    b.devices.changed?()
+    #expect(b.model.drives.isEmpty)
+    b.reader.finish(checked { $0.ending = .disconnected })
+    await b.until { b.model.job == nil }
+    #expect(b.model.drives.isEmpty && b.model.selection == nil)
+}
+
+@MainActor @Test func aCheckOfAnotherDiskIsNotTakenForThisOne() async {
+    let b = Bench()
+    b.devices.plugInStick(1, key: "K")
+    b.model.refresh()
+    await b.check(checked(size: 10))
+    #expect(b.model.check(b.model.drives[0]) == nil)
+    #expect(b.model.troubles[1 | 1 << 32]?.title == "The check didn’t work")
+}
+
+@MainActor @Test func aStickWithoutHealthDataDoesNotBlameTheAdapter() async {
+    let b = Bench()
+    b.devices.plugInStick(1, key: "K")
+    b.model.refresh()
+    b.model.start(.read, on: b.model.drives[0])
+    await b.until { b.reader.isRunning }
+    #expect(b.reader.requests.last?.anyway == true)
+    let empty = DriveReport.build(transport: nil, pages: RawPages(), names: .generic(note: nil))
+    b.reader.finish(HelperReply(outcome: .report, report: Data(empty.renderJSON().utf8)))
+    await b.until { b.model.job == nil }
+    #expect(b.model.troubles.values.first?.title == "It has no health data")
+}
+
+@MainActor @Test func aFailingDriveStaysFailingAfterAGoodCheck() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: "K")
+    var failing = DriveReport.build(transport: nil, pages: RawPages.load(directory: Bench.folder), names: .generic(note: nil))
+    failing.selfAssessment = "failing"
+    failing.summary.verdict = "failing"
+    await b.read(1, HelperReply(outcome: .report, report: Data(failing.renderJSON().utf8)))
+    await b.check(checked())
+    #expect(b.model.condition(b.model.drives[0]) == .known(.failing))
+}
+
+@MainActor @Test func anUnfinishedCheckDoesNotHideTheOneBeforeIt() async {
+    let b = Bench()
+    b.devices.plugInStick(1, key: "K")
+    b.model.refresh()
+    await b.check(checked { $0.unreadable = [.init(offset: 0, length: 4)] })
+    await b.check(checked { $0.ending = .disconnected; $0.bytesRead = 1 })
+    #expect(b.model.condition(b.model.drives[0]) == .damaged)
+    #expect(b.model.troubles.values.first?.title == "The check didn’t finish")
+    let later = AppModel(devices: b.devices, reader: b.reader, store: b.store)
+    #expect(later.condition(later.drives[0]) == .damaged)
+}
+
+@MainActor @Test func theMenuOnlyReadsRealDrives() {
+    let b = Bench()
+    b.devices.plugIn(1, key: "D")
+    b.devices.plugInStick(2, key: "K")
+    b.devices.plugInReader(3, slots: [0])
+    b.model.refresh()
+    #expect(b.model.drives.map(b.model.offersRead) == [true, false, false])
+    #expect(!b.model.offersRead(nil))
+}
+
+@MainActor @Test func aCheckGoesOnWhenTheOtherCardIsTakenOut() async {
+    let b = Bench()
+    b.devices.plugInReader(1, slots: [0, 1])
+    b.model.refresh()
+    let second = b.model.drives[1]
+    b.model.selection = .drive(second.id)
+    b.model.start(.check, on: second)
+    await b.until { b.reader.isRunning }
+    b.devices.adapters = []
+    b.devices.plugInReader(1, slots: [1])
+    b.devices.changed?()
+    #expect(b.model.selection == .drive(second.id) && b.model.condition(b.model.drives[0]) == .busy)
+    b.reader.finish(checked(disk: "disk21"))
+    await b.until { b.model.job == nil }
+    #expect(b.model.condition(b.model.drives[0]) == .readable)
+}
+
+@MainActor @Test func aDriveOnItsWayBackStaysDuringACheckOfAnother() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: nil)
+    b.devices.plugInStick(5, key: "K")
+    b.model.refresh()
+    let all = b.devices.adapters
+    b.model.start(.read, on: b.model.drives[0])
+    await b.until { b.reader.isRunning }
+    b.devices.adapters = [all[1]]                        // taken from macOS
+    b.reader.finish(Bench.goodReply())
+    await b.until { b.model.job == nil }
+    b.model.start(.check, on: b.model.drives.first { $0.kind == .flashDrive }!)
+    await b.until { b.reader.isRunning }
+    b.model.refresh()
+    #expect(b.model.drives.count == 2)
+    b.devices.adapters = all
+    b.model.refresh()
+    #expect(b.model.drives.first { $0.kind == .drive }.flatMap(b.model.latest) != nil)
+    b.reader.finish(checked(disk: "disk8"))
+    await b.until { b.model.job == nil }
+}
+
+@MainActor @Test func aResultIsNotShownForAnotherStickInTheSamePlace() async {
+    let b = Bench()
+    b.devices.plugInStick(1, key: "A")
+    b.model.refresh()
+    b.model.start(.check, on: b.model.drives[0])
+    await b.until { b.reader.isRunning }
+    b.devices.adapters = [AdapterInfo(product: "Stick", vendorID: 1, productID: 2, serial: "", locationID: 1,
+                                      disks: [DiskInfo(bsdName: "disk30", content: "", isWhole: true, isVirtual: false, sizeBytes: 9)], kind: .flashDrive)]
+    b.devices.changed?()
+    b.reader.finish(checked { $0.unreadable = [.init(offset: 0, length: 4)] })
+    await b.until { b.model.job == nil }
+    #expect(b.model.condition(b.model.drives[0]) == .noHealthData)
+}
+
+@MainActor @Test func aResultStaysWhenVolumesAreMounted() async {
+    // An MBR card gets its key from what is mounted.
+    let b = Bench()
+    b.devices.plugInStick(1, key: nil)
+    b.model.refresh()
+    await b.check(checked { $0.unreadable = [.init(offset: 0, length: 4)] })
+    for key in ["K", "K2"] {
+        b.devices.adapters = []
+        b.devices.plugInStick(1, key: key)
+        b.model.refresh()
+        #expect(b.model.condition(b.model.drives[0]) == .damaged)
+    }
+}
+
+@MainActor @Test func unreadableAreasComeBeforeAHealthyReport() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: "K")
+    b.model.refresh()
+    await b.read(1, Bench.goodReply())
+    #expect(b.model.damage(b.model.drives[0]) == nil)
+    await b.check(checked { $0.unreadable = [.init(offset: 0, length: 4)] })
+    #expect(b.model.damage(b.model.drives[0])?.headline == "Copy your files off it now")
+}
+
+@MainActor @Test func oneCheckedDriveDoesNotSpeakForTheWholeDock() async {
+    let b = Bench()
+    b.devices.adapters = [AdapterInfo(product: "Dock", vendorID: 1, productID: 2, serial: "", locationID: 1, disks: [
+        DiskInfo(bsdName: "disk5", content: "", isWhole: true, isVirtual: false, sizeBytes: 7, unit: 1),
+        DiskInfo(bsdName: "disk4", content: "", isWhole: true, isVirtual: false, sizeBytes: 9)])]
+    b.model.refresh()
+    #expect(b.model.drives[0].disk == "disk4")           // the one that a read is about
+    await b.check(checked())
+    #expect(b.model.check(b.model.drives[0])?.report.outcome == .passed)
+    #expect(b.model.condition(b.model.drives[0]) == .unread)
 }

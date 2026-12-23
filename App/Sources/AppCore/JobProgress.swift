@@ -8,6 +8,8 @@ public struct JobProgress: Equatable, Sendable {
         case reading
         /// nil until the drive reports how far it is.
         case testing(percentDone: Int?)
+        /// `macsmart check` reads it from end to end.
+        case checking(percentDone: Int)
         case stopping
         case remounting(String)
     }
@@ -17,6 +19,8 @@ public struct JobProgress: Equatable, Sendable {
     public private(set) var estimatedMinutes: Int?
     /// What the command said about volumes that stayed away.
     public private(set) var notBack: [String] = []
+    /// What a check couldn't read so far.
+    public private(set) var unreadableAreas = 0
 
     public init(operation: HelperRequest.Operation) { self.operation = operation }
 
@@ -31,6 +35,12 @@ public struct JobProgress: Equatable, Sendable {
         } else if line.hasSuffix("% left"), let left = Int(line.dropLast(6).trimmingCharacters(in: .whitespaces)),
                   (0...100).contains(left) {
             step = .testing(percentDone: 100 - left)
+        } else if line.hasPrefix("Reading all of ") {
+            step = .checking(percentDone: 0)
+        } else if line.hasSuffix("% read"), let done = Int(line.dropLast(6).trimmingCharacters(in: .whitespaces)), (0...100).contains(done) {
+            step = .checking(percentDone: done)
+        } else if line.contains(" unreadable area"), let n = line.split(separator: " ").first.flatMap({ Int($0) }) {
+            unreadableAreas = n
         } else if line.hasPrefix("Stopping the self-test") {
             step = .stopping
         } else if let names = JobProgress.between("Waiting for ", " to come back", in: line) {

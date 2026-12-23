@@ -11,7 +11,7 @@ struct Sidebar: View {
                     ForEach(group.drives) { drive in
                         let report = model.latest(drive).map { ReportText($0.report) }
                         let condition = model.condition(drive)
-                        Row(condition: condition, title: report?.model ?? "Drive in \(drive.adapter)",
+                        Row(condition: condition, title: report?.model ?? drive.title,
                             subtitle: "\(drive.size), \(condition.word)", selected: model.selection == .drive(drive.id))
                             .tag(AppModel.Selection.drive(drive.id))
                     }
