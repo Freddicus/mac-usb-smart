@@ -6,7 +6,7 @@ import MacSmartCore
 
 func cmdSelfTest(_ o: ReadOptions) {
     let kind: SelfTestKind = o.extended ? .extended : .short
-    let names = DriveDBLoader.load(o.driveDB)
+    let names = loadNames(o.driveDB)
     let (transport, unreadDrives) = openDrive(o)
     func release() { transport.close(); releaseHeldAdapters() }
     func exitIfInterrupted() {

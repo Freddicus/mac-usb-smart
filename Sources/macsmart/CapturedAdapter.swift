@@ -6,6 +6,7 @@ import Foundation
 import IOKit
 import IOUSBHost
 import MacSmartCore
+import MacSmartDevices
 
 enum TransportError: Error, CustomStringConvertible {
     case notRoot

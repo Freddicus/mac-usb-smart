@@ -161,6 +161,12 @@ public struct DriveReport: Codable, Equatable, Sendable {
         public var level: String
         public var message: String
         public var attributeID: Int?
+
+        public init(level: String, message: String, attributeID: Int? = nil) {
+            self.level = level
+            self.message = message
+            self.attributeID = attributeID
+        }
     }
 }
 
@@ -613,8 +619,8 @@ extension DriveReport {
 }
 
 /// Locale-independent formatting so output (and tests) are stable.
-enum Fmt {
-    static func int(_ v: UInt64) -> String {
+public enum Fmt {
+    public static func int(_ v: UInt64) -> String {
         let s = String(v)
         var out = ""
         for (i, c) in s.enumerated() {
@@ -625,7 +631,7 @@ enum Fmt {
     }
 
     /// Decimal units, like drive makers and Finder: 1 TB = 10^12 bytes.
-    static func bytes(_ v: UInt64) -> String {
+    public static func bytes(_ v: UInt64) -> String {
         let units = ["bytes", "KB", "MB", "GB", "TB", "PB", "EB"]
         var x = Double(v), i = 0
         while x >= 1000 && i < units.count - 1 { x /= 1000; i += 1 }

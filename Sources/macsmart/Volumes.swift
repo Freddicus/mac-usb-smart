@@ -5,6 +5,7 @@ import DiskArbitration
 import Foundation
 import IOKit
 import MacSmartCore
+import MacSmartDevices
 
 /// The result box a Disk Arbitration callback fills in.
 private final class DAResult {

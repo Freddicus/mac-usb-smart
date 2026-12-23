@@ -15,6 +15,7 @@
 import Foundation
 import IOKit
 import MacSmartCore
+import MacSmartDevices
 
 func fail(_ msg: String, code: Int32 = 1) -> Never {
     releaseHeldAdapters()
@@ -141,7 +142,7 @@ usage:
 
   macsmart --version
 
-exit codes: 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage
+exit codes: 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage, 77 macOS denies access to the drive
 """
 
 // MARK: list
@@ -239,6 +240,25 @@ func parseReadOptions(_ args: ArraySlice<String>, selfTest: Bool = false) -> Rea
     return o
 }
 
+/// macOS's privacy protection covers removable volumes, for root too. It goes by the app that started
+/// us: a terminal that may use them, or a background helper that may not and can't ask. Without the
+/// permission macOS still lets us capture the adapter, but then refuses to open its USB interface. By
+/// then the volumes are gone, so find out first, by opening the raw disk and the volumes' top folders
+/// (read-only, and nothing is read). macOS may ask the user at this point, and this waits for the answer.
+func checkPrivacyPermission(_ ds: [DiskInfo], _ mounted: [Volume]) {
+    let paths = ds.filter { $0.isWhole && !$0.isVirtual }.map { "/dev/r" + $0.bsdName } + mounted.map(\.mountPoint)
+    for path in paths {
+        let fd = open(path, O_RDONLY | O_NONBLOCK)
+        if fd >= 0 { close(fd); continue }
+        if errno == EPERM {
+            fail("""
+            macOS doesn't let this app use removable volumes, so nothing was touched. Give the app that runs macsmart \
+            (your terminal, say) Full Disk Access in System Settings > Privacy & Security, and try again.
+            """, code: 77)
+        }
+    }
+}
+
 /// Refuse RAID members unless allowed, then unmount whatever is mounted on the drive
 /// (or refuse, with --no-unmount). Never forces an unmount.
 @discardableResult
@@ -292,6 +312,7 @@ func prepareDrive(service: io_service_t, _ o: ReadOptions) -> [AdapterInfo] {
     if !mounted.isEmpty && !o.unmount {
         fail("refusing: \(mounted.map { "\($0.name) (\($0.bsdName))" }.joined(separator: ", ")) is mounted (--no-unmount)")
     }
+    checkPrivacyPermission(ds, mounted)
     raidInvolved = !mySets.isEmpty
     for v in mounted {
         exitIfCancelled()
@@ -311,54 +332,53 @@ func prepareDrive(service: io_service_t, _ o: ReadOptions) -> [AdapterInfo] {
     return siblings
 }
 
-func holdSiblings(_ siblings: [AdapterInfo], alongside bot: Transport) {
+/// Hold the other drives of a captured drive's AppleRAID set, so that all of them go away and come
+/// back together. Runs to its end even after a Ctrl-C or a failure: once one drive of a set has been
+/// captured, letting it go alone makes AppleRAID mark it Failed and leaves the set offline.
+/// Returns what went wrong, if anything.
+func holdSiblings(_ siblings: [AdapterInfo]) -> String? {
+    var problem: String?
     for s in siblings {
+        let label = s.serial.isEmpty ? String(format: "0x%08x", s.locationID) : s.serial
         guard case .found(let svc) = findUSBDevice(serial: nil, location: s.locationID) else {
-            bot.close()
-            fail(String(format: "could not find the set's other drive at location 0x%08x", s.locationID))
+            problem = problem ?? "could not find the set's other drive (\(label))"
+            continue
         }
         defer { IOObjectRelease(svc) }
-        let label = s.serial.isEmpty ? String(format: "0x%08x", s.locationID) : s.serial
         status("Holding the set's other drive (\(label)) so the set comes back whole...")
-        if cancellation.cancelled { bot.close(); exitIfCancelled() }
 
         // Capturing this drive's partner changed the set's state; make sure nothing on this
         // drive got (re)mounted since prepareDrive, and unmount it politely if so.
+        var busy = false
         if let vm = volumeManager {
             for v in vm.mountedVolumes(disks(under: svc).map(\.bsdName)) {
                 status("Unmounting \(v.name) (\(v.mountPoint))...")
-                switch vm.unmount(v, cancelled: { cancellation.cancelled }) {
+                switch vm.unmount(v, cancelled: { false }) {
                 case .unmounted: unmountedVolumes.append(v)
                 case .refused(let e):
-                    bot.close()
-                    fail("could not unmount \(v.name) on the set's other drive: \(e). The set may need its drives replugged.")
+                    problem = problem ?? "could not unmount \(v.name) on the set's other drive: \(e)"
+                    busy = true
                 case .unfinished(let why):
                     unmountedVolumes.append(v)
-                    bot.close()
-                    exitIfCancelled()
-                    fail("could not unmount \(v.name) on the set's other drive: \(why)")
+                    problem = problem ?? "could not unmount \(v.name) on the set's other drive: \(why)"
+                    busy = true
                 }
             }
         }
+        if busy { continue }                            // never pull a mounted volume away
 
         // The set is being dismantled right now; capture can fail transiently. Retry ~3 s.
         var lastError: Error? = nil
         var held: CapturedAdapter? = nil
         for attempt in 0..<10 where held == nil {
-            if attempt > 0 {
-                if cancellation.cancelled { bot.close(); exitIfCancelled() }
-                Thread.sleep(forTimeInterval: 0.3)
-            }
+            if attempt > 0 { Thread.sleep(forTimeInterval: 0.3) }
             do { held = try CapturedAdapter(service: svc, verbose: false, options: CaptureOptions()) } catch { lastError = error }
         }
-        guard let held else {
-            bot.close()
-            fail("could not hold the set's other drive (\(label)): \(lastError.map { "\($0)" } ?? "unknown error"). "
-                 + "The set may stay offline until all of its drives are replugged.")
+        if let held { heldAdapters.append(held) } else {
+            problem = problem ?? "could not hold the set's other drive (\(label)): \(lastError.map { "\($0)" } ?? "unknown error")"
         }
-        heldAdapters.append(held)
-        if cancellation.cancelled { bot.close(); exitIfCancelled() }
     }
+    return problem.map { $0 + ". The set may stay offline until all of its drives are replugged." }
 }
 
 /// Under sudo, hand files we create back to the invoking user instead of leaving them root-owned.
@@ -366,6 +386,21 @@ func giveToSudoUser(_ path: String) {
     guard let u = ProcessInfo.processInfo.environment["SUDO_UID"].flatMap({ uid_t($0) }),
           let g = ProcessInfo.processInfo.environment["SUDO_GID"].flatMap({ gid_t($0) }) else { return }
     _ = lchown(path, u, g)
+}
+
+func openTransport(_ adapter: CapturedAdapter, _ o: ReadOptions) throws -> Transport {
+    let hasUAS = Descriptors.uasLayout(adapter.settings) != nil
+    let hasBOT = Descriptors.bulkOnlyLayout(adapter.settings) != nil
+    switch o.transport {
+    case "uas": return try UASTransport(adapter: adapter)
+    case "bot": return try BOTTransport(adapter: adapter, options: o.bot)
+    default:
+        guard hasUAS else { return try BOTTransport(adapter: adapter, options: o.bot) }
+        do { return try UASTransport(adapter: adapter) } catch where hasBOT && !adapter.interrupted {
+            status("UAS setup failed (\(error)); falling back to Bulk-Only")
+            return try BOTTransport(adapter: adapter, options: o.bot)
+        }
+    }
 }
 
 /// Find the drive's adapter, unmount its volumes, capture it and open a transport. Also returns a
@@ -392,43 +427,35 @@ func openDrive(_ o: ReadOptions) -> (transport: Transport, unreadDrives: String?
     let siblings = prepareDrive(service: service, o)
     exitIfCancelled()
 
-    // Capture this drive and open its transport first; only then hold the set's other drives.
-    // If capturing this one fails, nothing has been pulled out of the set.
+    // Capture this drive and open its transport first; only then hold the set's other drives. If the
+    // capture fails, nothing has been pulled out of the set. After it, every way out holds them first.
+    let adapter: CapturedAdapter
+    do { adapter = try CapturedAdapter(service: service, verbose: o.verbose, options: o.capture) } catch { fail("\(error)") }
+    cancellation.track { adapter.interrupt() }
+    let opened = Result { try openTransport(adapter, o) }
+    let setProblem = holdSiblings(siblings)
+    exitIfCancelled(releasing: adapter)
     let bot: Transport
-    do {
-        let adapter = try CapturedAdapter(service: service, verbose: o.verbose, options: o.capture)
-        cancellation.track { adapter.interrupt() }
-        exitIfCancelled(releasing: adapter)
-        do {
-            let hasUAS = Descriptors.uasLayout(adapter.settings) != nil
-            let hasBOT = Descriptors.bulkOnlyLayout(adapter.settings) != nil
-            switch o.transport {
-            case "uas": bot = try UASTransport(adapter: adapter)
-            case "bot": bot = try BOTTransport(adapter: adapter, options: o.bot)
-            default:
-                if hasUAS {
-                    do {
-                        bot = try UASTransport(adapter: adapter)
-                    } catch where hasBOT && !adapter.interrupted {
-                        status("UAS setup failed (\(error)); falling back to Bulk-Only")
-                        bot = try BOTTransport(adapter: adapter, options: o.bot)
-                    }
-                } else {
-                    bot = try BOTTransport(adapter: adapter, options: o.bot)
-                }
-            }
-        } catch {
-            adapter.close()
-            throw error
-        }
-    } catch { fail("\(error)") }
-
-    holdSiblings(siblings, alongside: bot)
+    switch opened {
+    case .success(let t): bot = t
+    case .failure(let error):
+        adapter.close()
+        fail("\(error)")
+    }
+    if let setProblem {
+        bot.close()
+        fail(setProblem)
+    }
     return (bot, unreadDrives)
 }
 
+/// Attribute names for the report. A database the user named must be readable.
+func loadNames(_ choice: DriveDBChoice) -> DriveReport.NameSource {
+    do { return try DriveDBLoader.load(choice, note: status) } catch { fail("\(error)", code: 2) }
+}
+
 func cmdRead(_ o: ReadOptions) {
-    let names = DriveDBLoader.load(o.driveDB)
+    let names = loadNames(o.driveDB)
     let (bot, unreadDrives) = openDrive(o)
     if o.format != .json { status("Reading through \(bot.name)...") }
     var (pages, problems) = collect(bot)
@@ -560,7 +587,7 @@ func cmdShow(_ args: ArraySlice<String>) {
     guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDir), isDir.boolValue else { fail("no such folder: \(dir)") }
     let pages = RawPages.load(directory: URL(fileURLWithPath: dir))
     guard pages.identify != nil || pages.smartData != nil else { fail("\(dir) has no identify.bin or smart-data.bin") }
-    finish(DriveReport.build(transport: nil, pages: pages, names: DriveDBLoader.load(choice)), format)
+    finish(DriveReport.build(transport: nil, pages: pages, names: loadNames(choice)), format)
 }
 
 /// Progress and errors to stderr. Plain write(2), ignoring errors: FileHandle.write raises an
