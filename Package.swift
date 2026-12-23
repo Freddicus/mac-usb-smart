@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "mac-usb-smart",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v12)],
     targets: [
         // Pure byte-level logic: SCSI/ATA command building, the read-only allowlist,
         // and parsers. No IOKit, so it is fully unit-testable.

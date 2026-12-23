@@ -15,15 +15,14 @@ env:
   DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
   CI_SWIFT_VERSION: "6.1.2"
 
-# actions/checkout can't fetch from SHA-256 repositories (it creates a SHA-1 repo first),
-# so each job checks out by hand.
-
 jobs:
-  # One job covers both smartmontools modes, because GitHub's macOS runners are scarce.
+  # One job does everything, because GitHub's macOS runners are scarce: two jobs need two of them.
+  # The steps after the setup run even if an earlier one failed, so one run reports on all of it.
   test:
-    name: Test (without, then with smartmontools)
-    runs-on: macos-15
+    name: Build and test
+    runs-on: macos-15          # the Mac it runs on; the oldest macOS we support is in Package.swift
     steps:
+      # actions/checkout can't fetch from SHA-256 repositories (it creates a SHA-1 repo first).
       - name: Check out (SHA-256 repository)
         run: |
           git init -q --object-format=sha256 .
@@ -44,23 +43,37 @@ jobs:
           if [ -e "$db" ]; then brew uninstall --ignore-dependencies smartmontools; fi
           test ! -e "$db"
 
-      - name: Build
-        run: swift build -c release
+      - name: Build the universal binary
+        id: build
+        run: |
+          swift build -c release --arch arm64 --arch x86_64
+          echo "BIN=$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/macsmart" >> "$GITHUB_ENV"
+
+      - name: Check its architectures and oldest macOS
+        run: |
+          want="$(sed -nE 's/.*\.macOS\(\.v([0-9]+)\).*/\1.0/p' Package.swift)"
+          for arch in arm64 x86_64; do
+            lipo "$BIN" -verify_arch "$arch"
+            got="$(xcrun vtool -arch "$arch" -show-build "$BIN" | awk '$1 == "minos" { print $2 }')"
+            echo "$arch: macOS $got or later"
+            [ "$got" = "$want" ] || { echo "expected $want"; exit 1; }
+          done
 
       - name: Test without smartmontools
+        if: ${{ !cancelled() }}
         run: swift test
 
       - name: Smoke test without smartmontools
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: &smoke |
-          .build/release/macsmart --version
-          out=$(.build/release/macsmart show Tests/MacSmartCoreTests/Fixtures/crucial-m4 --details)
+          "$BIN" --version
+          out=$("$BIN" show Tests/MacSmartCoreTests/Fixtures/crucial-m4 --details)
           echo "$out"
           grep -q "$EXPECT" <<< "$out" || { echo "expected '$EXPECT'"; exit 1; }
           grep -q "Verdict: *HEALTHY" <<< "$out" || { echo "expected HEALTHY"; exit 1; }
         env:
           EXPECT: "Names: generic"
 
-      # Run the second half even if the first failed, so one run reports on both modes.
       - name: Install smartmontools
         if: ${{ !cancelled() }}
         run: |
@@ -72,34 +85,7 @@ jobs:
         run: swift test
 
       - name: Smoke test with smartmontools
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: *smoke
         env:
           EXPECT: "Names: smartmontools drivedb"
-
-  universal:
-    name: Universal binary
-    runs-on: macos-15
-    steps:
-      - name: Check out (SHA-256 repository)
-        run: |
-          git init -q --object-format=sha256 .
-          git remote add origin "https://github.com/${{ github.repository }}.git"
-          git fetch -q --depth=1 origin "${{ github.sha }}"
-          git checkout -q FETCH_HEAD
-          git log -1 --format='%H %s'
-
-      - name: Check the Swift version
-        run: |
-          v=$(swift --version 2>&1)
-          echo "$v"
-          grep -qF "Apple Swift version $CI_SWIFT_VERSION " <<< "$v" || { echo "expected Swift $CI_SWIFT_VERSION"; exit 1; }
-
-      - name: Build for Apple silicon and Intel
-        run: swift build -c release --arch arm64 --arch x86_64
-
-      - name: Check architectures
-        run: |
-          bin="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)/macsmart"
-          lipo -archs "$bin"
-          lipo "$bin" -verify_arch arm64 x86_64

@@ -25,9 +25,11 @@ Temperature:        not reported
 brew install freddicus/tap/macsmart
 ```
 
-It's a universal binary for Apple silicon and Intel Macs, needs macOS 15 or later, and is signed and notarized. Homebrew also installs smartmontools, for drive-specific attribute names (see [Attribute names](#attribute-names-optional-smartmontools)). To skip that, add `--without-smartmontools`.
+It's a universal binary for Apple silicon and Intel Macs, needs macOS 12 or later, and is signed and notarized. Homebrew also installs smartmontools, for drive-specific attribute names (see [Attribute names](#attribute-names-optional-smartmontools)). To skip that, add `--without-smartmontools`.
 
-Without Homebrew, download the same binary from the [Releases page](https://github.com/Freddicus/mac-usb-smart/releases). The release notes have copy-and-paste install steps.
+Without Homebrew, download the same binary from the [Releases page](https://github.com/Freddicus/mac-usb-smart/releases). The release notes have copy-and-paste install steps. On macOS 12 to 14 that's the easier way, because Homebrew no longer fully supports them.
+
+**On macOS 12 to 14,** nobody has told us yet how reading a real drive goes. All the tests pass on macOS 12.6 in a virtual machine, but that can't show how macOS hands over a USB adapter. If you try it, please [tell us how it went](https://github.com/Freddicus/mac-usb-smart/issues/new?template=hardware-report.yml).
 
 To build it yourself instead, you need Xcode 16 or later:
 
@@ -281,7 +283,7 @@ flowchart TB
 | 2026-12-21 | Realtek card reader `0bda:0306` | (no SATA) | Bulk-Only | TEST UNIT READY and INQUIRY work |
 | 2026-12-21 | Insignia, as above | Crucial m4 | Bulk-Only | No answers; the adapter needs UAS once macOS has used it |
 
-Not yet tested: other bridge chips (ASMedia, VIA, Realtek SATA, other JMicron models), the USB 2 UAS path (adapter behind a USB 2 hub), and spinning drives.
+Not yet tested: other bridge chips (ASMedia, VIA, Realtek SATA, other JMicron models), the USB 2 UAS path (adapter behind a USB 2 hub), spinning drives, and any real drive on a macOS older than the maintainer's (27).
 
 ## Prior art
 

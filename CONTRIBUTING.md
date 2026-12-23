@@ -13,7 +13,7 @@ This is the most useful thing you can do. We only have a few adapters, drives an
 - **Leave serial numbers out of anything you post.** `list`, `--details`, `--json` and the files from `--dump` all contain them. Please don't attach a `--dump` folder.
 
 We're most curious about:
-- older Macs, especially Intel ones (macsmart needs macOS 15 or later for now);
+- older Macs, especially Intel ones (macsmart needs macOS 12 or later);
 - adapters with ASMedia, VIA or Realtek chips;
 - spinning drives;
 - adapters behind a USB 2 port or hub.

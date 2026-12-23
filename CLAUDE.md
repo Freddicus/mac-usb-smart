@@ -75,9 +75,16 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 
 ## CI
 
-- **`.github/workflows/ci.yml` runs on every push to `main` and on pull requests.** One job tests without smartmontools, installs it, and tests again; another builds the universal binary. No job can read a real drive.
-- **Jobs check out with plain git,** because `actions/checkout` can't fetch from a SHA-256 repository.
+- **`.github/workflows/ci.yml` runs on every push to `main` and on pull requests.** One job builds the universal binary, checks its architectures and oldest macOS, tests without smartmontools, installs it, and tests again. It is one job on purpose: two would need two of GitHub's scarce Macs. It can't read a real drive.
+- **It checks out with plain git,** because `actions/checkout` can't fetch from a SHA-256 repository.
 - **GitHub's macOS runners are scarce.** A job can wait 15 minutes or more, then end as "cancelled" without running a step ("not acquired by Runner"). That isn't a test failure; use `gh run rerun RUN_ID --failed`.
+
+### Oldest macOS
+
+- **`Package.swift` sets it (12),** and nothing else does: any Mac can build for it, so CI's `macos-15` is only the machine. CI, `--ci-check` and every release check that both halves of the binary really say 12.
+- **Tried in a virtual machine on macOS 12.6 (2026-12-22),** on Apple silicon and as Intel through Rosetta: every test, `show`, and `list` and `read` with no adapter. Never with a real drive on anything before 27.
+- **`swift test` can't run on macOS 12:** SwiftPM builds test bundles for macOS 14, and Swift Testing needs 13. The virtual machine ran the same tests as a plain program, with a small stand-in for `#expect` and `#require`.
+- **`SystemSupport.untestedNotice` asks for reports on macOS 12 to 14.** When a good one arrives for a version, take that version out, and update the README's note.
 
 ### CI's compiler on this Mac
 
@@ -96,7 +103,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
   - signs with the Developer ID that expires last, with a secure timestamp and the hardened runtime;
   - notarizes;
   - commits the version bump, makes a GPG-signed tag, pushes, and publishes the GitHub release.
-- **After a release, update the Homebrew formula** in `Freddicus/homebrew-tap` (`Formula/macsmart.rb`): the version in `url`, and `sha256` from the release's `.sha256` file. `release.swift` doesn't do it. Then check it with `brew update`, `brew upgrade macsmart` and `brew test freddicus/tap/macsmart`.
+- **After a release, update the Homebrew formula** in `Freddicus/homebrew-tap` (`Formula/macsmart.rb`): the version in `url`, `sha256` from the release's `.sha256` file, and `depends_on macos:` if the oldest macOS changed (12 is `:monterey`). `release.swift` doesn't do it. Then check it with `brew update`, `brew upgrade macsmart` and `brew test freddicus/tap/macsmart`.
 - **Leave the checkout alone while it runs.** If `main` or a file changes during the build or notarization, it stops before committing, tagging or publishing.
 - **It builds in its own git worktree,** `.build/release-worktree`, which is kept between runs. The main checkout is only written to when a real run commits the version bump.
 - **Signing happens on the maintainer's Mac, by design.** The Freddicus Game Studios Developer ID key stays in the keychain and is never put in GitHub secrets. CI only builds and tests.

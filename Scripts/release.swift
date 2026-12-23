@@ -61,11 +61,35 @@ func run(_ args: [String], in directory: String? = nil, stream: Bool = false, al
     return (p.terminationStatus, (withStderr ? out + err : out).trimmingCharacters(in: .whitespacesAndNewlines))
 }
 
+// MARK: - Oldest macOS
+
+/// The oldest macOS that Package.swift asks for, like "12".
+func oldestMacOS() -> String {
+    let package = (try? String(contentsOfFile: "Package.swift", encoding: .utf8)) ?? ""
+    guard let match = package.range(of: #"\.macOS\(\.v[0-9]+\)"#, options: .regularExpression) else {
+        die("no .macOS(.vNN) in Package.swift")
+    }
+    return package[match].filter(\.isNumber)
+}
+
+/// Check that every architecture in the binary really runs on that macOS. A newer Swift can quietly
+/// raise the minimum to the oldest one it still supports.
+func checkOldestMacOS(_ binary: String) {
+    let wanted = oldestMacOS() + ".0"
+    for arch in run(["lipo", "-archs", binary]).out.split(separator: " ").map(String.init) {
+        let lines = run(["xcrun", "vtool", "-arch", arch, "-show-build", binary]).out.split(separator: "\n")
+        let found = lines.map { $0.split(separator: " ") }.first { $0.first == "minos" }?.last.map(String.init)
+        guard found == wanted else {
+            die("the \(arch) binary needs macOS \(found ?? "?"), but Package.swift says \(wanted): \(binary)")
+        }
+    }
+}
+
 // MARK: - CI's Swift version
 
 /// Build and test with the Swift version that CI uses. It is older than this Mac's and accepts less:
-/// Swift 6.1.2 has rejected code that 6.4.4 compiled without complaint. CI is still the only check on
-/// macOS 15 itself, but it can take hours to get a runner; this takes about a minute.
+/// Swift 6.1.2 has rejected code that 6.4.4 compiled without complaint. CI still runs the tests
+/// on macOS 15 itself, but it can take hours to get a runner; this takes about a minute.
 func checkWithCISwift() {
     // The version is written down once, in ci.yml, where CI checks it too.
     let workflow = (try? String(contentsOfFile: ".github/workflows/ci.yml", encoding: .utf8)) ?? ""
@@ -120,7 +144,10 @@ func checkWithCISwift() {
         for line in slow.sorted() { say("slow to compile (\(step.name)): \(line)") }
     }
     if !failed.isEmpty { die("failed with Swift \(wanted): \(failed.joined(separator: ", ")). CI would fail too") }
-    say("Swift \(wanted): the tests pass, and both architectures build")
+    for arch in ["arm64", "x86_64"] {
+        checkOldestMacOS("\(scratchRoot)/\(arch)-build/\(arch)-apple-macosx/release/macsmart")
+    }
+    say("Swift \(wanted): the tests pass, and both architectures build for macOS \(oldestMacOS()) or later")
 }
 
 // MARK: - Arguments
@@ -298,6 +325,7 @@ let binDir = run(buildArgs + ["--show-bin-path"], in: worktree).out.split(separa
 let built = binDir + "/macsmart"
 let archs = run(["lipo", "-archs", built]).out
 guard archs.contains("arm64"), archs.contains("x86_64") else { die("expected arm64 and x86_64, got \(archs)") }
+checkOldestMacOS(built)
 let reported = run([built, "--version"]).out
 guard reported == "macsmart \(version)" else { die("the binary reports \(reported)") }
 
@@ -365,7 +393,7 @@ let notes = """
     macsmart --version
     ```
 
-    Universal binary for Apple silicon and Intel Macs, macOS 15 or later. Signed with a Developer ID \
+    Universal binary for Apple silicon and Intel Macs, macOS \(oldestMacOS()) or later. Signed with a Developer ID \
     (\(signerOrg)) and notarized by Apple. \
     For drive-specific attribute names, also `brew install smartmontools` (optional).
 

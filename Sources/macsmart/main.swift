@@ -385,6 +385,8 @@ func openDrive(_ o: ReadOptions) -> (transport: Transport, unreadDrives: String?
     }
     guard getuid() == 0 else { fail("needs root to capture the adapter: run with sudo") }
     installSignalHandlers()
+    let system = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+    if o.format != .json, let notice = SystemSupport.untestedNotice(macOS: system) { status(notice) }
     let unreadDrives = DriveReport.unreadDrivesProblem(
         physicalDisks: disks(under: service).filter { $0.isWhole && !$0.isVirtual }.map(\.bsdName))
     let siblings = prepareDrive(service: service, o)
