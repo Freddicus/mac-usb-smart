@@ -7,10 +7,12 @@ struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @State private var problem: String?
     @State private var confirmingClear = false
-    @State private var turningOff = false
+    /// Where to go without the old reports, once the user agrees.
+    @State private var leaving: Destination?
     @State private var choice = Names.automatic
     @State private var names: (text: String, isProblem: Bool) = ("", false)
 
+    private struct Destination { var folder: URL? }
     private enum Names: Hashable { case automatic, file, off }
 
     var body: some View {
@@ -21,7 +23,7 @@ struct SettingsView: View {
                         Text((model.store.directory.path as NSString).abbreviatingWithTildeInPath)
                             .textSelection(.enabled).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
                         HStack {
-                            if model.preferences.reportsFolder != nil { Button("Use Default") { attempt { try model.moveReports(to: nil) } } }
+                            if model.preferences.reportsFolder != nil { Button("Use Default") { move(to: nil) } }
                             Button("Choose…") { chooseFolder() }
                         }
                         .disabled(model.job != nil)
@@ -34,7 +36,7 @@ struct SettingsView: View {
                         Button("Clear…") { confirmingClear = true }.disabled(isEmpty || model.job != nil)
                     }
                 }
-                if model.preferences.reportsFolder != nil && !folderExists {
+                if !model.reportsAreReachable {
                     Text("This folder isn’t there now. If it’s on another drive, connect it and open macsmart again. Until then, new reports can’t be saved.")
                         .font(.system(size: 12)).foregroundStyle(Theme.failing).fixedSize(horizontal: false, vertical: true)
                 }
@@ -58,7 +60,7 @@ struct SettingsView: View {
                     HStack {
                         Text(helperState).foregroundStyle(Theme.secondary)
                         switch model.helper {
-                        case .ready: Button("Turn Off") { turnOff() }.disabled(model.job != nil || turningOff)
+                        case .ready: Button("Turn Off") { turnOff() }.disabled(model.job != nil || model.removingHelper)
                         case .needsApproval: Button("Open System Settings") { model.openApprovalSettings() }
                         case .notInstalled: EmptyView()
                         }
@@ -76,6 +78,12 @@ struct SettingsView: View {
             Button("Move to Trash", role: .destructive) { attempt { try model.clearHistory() } }
         } message: {
             Text("\(history) will go to the Trash. macsmart won’t know these drives any more until it reads them again.")
+        }
+        .confirmationDialog("Go on without your old reports?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }),
+                            presenting: leaving) { to in
+            Button("Start a New History") { move(to: to.folder, leavingTheOldOnes: true) }
+        } message: { _ in
+            Text("Their folder isn’t there now, so they can’t be moved. They stay where they are, and macsmart won’t look there any more.")
         }
         .alert("That didn’t work", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {} message: { Text(problem ?? "") }
     }
@@ -103,12 +111,17 @@ struct SettingsView: View {
         do { try what() } catch { problem = error.localizedDescription }
     }
 
-    private func turnOff() {
-        turningOff = true
-        Task {
-            do { try await model.removeHelper() } catch { problem = error.localizedDescription }
-            turningOff = false
+    private func move(to folder: URL?, leavingTheOldOnes: Bool = false) {
+        guard model.reportsAreReachable || leavingTheOldOnes else { return leaving = Destination(folder: folder) }
+        let old = model.store.directory
+        attempt {
+            let left = try model.moveReports(to: folder, leavingTheOldOnes: leavingTheOldOnes)
+            if !left.isEmpty { problem = "Your reports were moved, but \(left.count) old cop\(left.count == 1 ? "y" : "ies") couldn’t be deleted from \(old.path)." }
         }
+    }
+
+    private func turnOff() {
+        Task { do { try await model.removeHelper() } catch { problem = error.localizedDescription } }
     }
 
     private func chooseFolder() {
@@ -119,7 +132,7 @@ struct SettingsView: View {
         panel.message = "macsmart makes a folder of its own in the one you choose, and moves your reports there."
         panel.prompt = "Move Here"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        attempt { try model.moveReports(to: Preferences.folder(in: url)) }
+        move(to: Preferences.folder(in: url))
     }
 
     // MARK: The database

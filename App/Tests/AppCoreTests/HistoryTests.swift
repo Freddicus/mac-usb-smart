@@ -5,6 +5,15 @@ import Testing
 
 // Moving and clearing the saved reports. The user picks the folder, so nothing else in it may be touched.
 
+/// Leaves no file in the user's Preferences folder.
+private final class MemoryDefaults: UserDefaults {
+    private var values: [String: Any] = [:]
+    override func object(forKey key: String) -> Any? { values[key] }
+    override func string(forKey key: String) -> String? { values[key] as? String }
+    override func set(_ value: Any?, forKey key: String) { values[key] = value }
+    override func removeObject(forKey key: String) { values[key] = nil }
+}
+
 private final class Place {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-history-\(UUID().uuidString)")
     lazy var store = ReportStore(directory: folder.appendingPathComponent("A"))
@@ -56,9 +65,7 @@ private final class Place {
 }
 
 @Test func preferencesStartWithTheUsualFolderAndTheDatabaseThatIsThere() {
-    let name = "macsmart-test-\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: name)!
-    defer { defaults.removePersistentDomain(forName: name) }
+    let defaults = MemoryDefaults()
     let p = Preferences(defaults: defaults)
     #expect(p.store.directory == ReportStore.standard.directory && p.names == .automatic)
     p.reportsFolder = URL(fileURLWithPath: "/Volumes/Archive/macsmart Reports")
@@ -93,4 +100,23 @@ private final class Place {
     try p.store.move(to: p.other)
     let names = try FileManager.default.contentsOfDirectory(atPath: p.other.directory.path)
     #expect(!names.contains { $0.hasPrefix(".") })
+}
+
+@Test func aMoveCanBeTriedAgainAfterItWasInterrupted() throws {
+    let p = Place()
+    try p.fill()
+    // Killed after the first copy.
+    let first = p.store.all()[0].folder
+    try FileManager.default.createDirectory(at: p.other.directory, withIntermediateDirectories: true)
+    try FileManager.default.copyItem(at: first, to: p.other.directory.appendingPathComponent(first.lastPathComponent))
+    #expect(try p.store.move(to: p.other).isEmpty)
+    #expect(p.other.all().count == 1 && p.other.checks().count == 1 && p.store.all().isEmpty)
+}
+
+@Test func theNewFolderIsWrittenDownBeforeTheOldOneIsEmptied() throws {
+    let p = Place()
+    try p.fill()
+    var then = (old: 0, new: 0)
+    try p.store.move(to: p.other) { then = (p.store.all().count, p.other.all().count) }
+    #expect(then == (1, 1))
 }

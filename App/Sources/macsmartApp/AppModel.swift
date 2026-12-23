@@ -55,12 +55,16 @@ import SwiftUI
     private let reader: DriveReader
     @Published private(set) var store: ReportStore
     let preferences: Preferences
+    /// Where the reports are unless the user chose another folder.
+    private let usualStore: ReportStore
+    @Published private(set) var removingHelper = false
 
-    init(devices: DeviceSource, reader: DriveReader, store: ReportStore, preferences: Preferences = Preferences()) {
+    init(devices: DeviceSource, reader: DriveReader, store: ReportStore, preferences: Preferences = Preferences(), usualStore: ReportStore = .standard) {
         self.devices = devices
         self.reader = reader
         self.store = store
         self.preferences = preferences
+        self.usualStore = usualStore
         saved = store.all()
         checks = store.checks()
         refresh()
@@ -175,7 +179,7 @@ import SwiftUI
     // MARK: Reading
 
     func start(_ operation: HelperRequest.Operation, on drive: DriveInfo) {
-        guard job == nil else { return }
+        guard job == nil, !removingHelper else { return }
         troubles[drive.id] = nil
         blocked = nil
         let away = operation == .check ? [] : Set(groups.first { $0.drives.contains(drive) }?.drives.map(\.id) ?? [drive.id])
@@ -312,28 +316,65 @@ import SwiftUI
 
     /// Turns the helper off. The next read asks for it again.
     func removeHelper() async throws {
-        guard job == nil else { return }
+        guard job == nil, !removingHelper else { return }
+        removingHelper = true                            // a read that starts now would lose its helper halfway
+        defer { removingHelper = false; refresh() }
         try await reader.remove()
-        refresh()
     }
 
     func clearHistory(_ dispose: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) throws {
         guard job == nil else { return }
-        defer { reload() }
+        do { try store.clear(dispose) } catch {
+            // Some may be gone and some not.
+            let left = store.all().map(\.folder.lastPathComponent), checksLeft = store.checks()
+            here = here.filter { left.contains($0.value.folder.lastPathComponent) }
+            checksHere = checksHere.filter { checksLeft.contains($0.value) }
+            reload()
+            throw error
+        }
         here = [:]
         checksHere = [:]
-        try store.clear(dispose)
+        reload()
     }
 
-    /// nil goes back to the usual place.
-    func moveReports(to folder: URL?) throws {
-        guard job == nil else { return }
-        let new = folder.map(ReportStore.init(directory:)) ?? .standard
-        try store.move(to: new)
-        preferences.reportsFolder = folder
+    struct FolderMissing: LocalizedError {
+        var errorDescription: String? { "The folder with your reports isn’t there now, so they can’t be moved." }
+    }
+
+    /// Whether the reports are where they should be. The usual folder is made when it's needed.
+    var reportsAreReachable: Bool {
+        preferences.reportsFolder == nil || (try? FileManager.default.contentsOfDirectory(atPath: store.directory.path)) != nil
+    }
+
+    /// nil goes back to the usual place. Returns the old copies that couldn't be deleted.
+    @discardableResult
+    func moveReports(to folder: URL?, leavingTheOldOnes: Bool = false) throws -> [URL] {
+        guard job == nil else { return [] }
+        guard reportsAreReachable || leavingTheOldOnes else { throw FolderMissing() }
+        let new = folder.map(ReportStore.init(directory:)) ?? usualStore
+        // What couldn't be saved in the old place, and is only here.
+        let kept = store.checks()
+        let unsaved = saved.filter { !FileManager.default.fileExists(atPath: $0.folder.path) && reportsAreReachable }
+        let unsavedChecks = checks.filter { !kept.contains($0) && reportsAreReachable }
+        let left = try store.move(to: new) { preferences.reportsFolder = folder }
         store = new
-        here = [:]                                       // they point to the old place
-        reload()
+        var moved: [URL: SavedReport] = [:]
+        for r in unsaved {
+            // Without its raw pages, which are gone. If this fails too, it stays as it is.
+            moved[r.folder] = (try? new.save(r.report, pages: RawPages(), date: r.date, driveKey: r.driveKey, adapter: r.adapter)) ?? r
+        }
+        for c in unsavedChecks where c.driveKey != nil { try? new.save(c.report, date: c.date, driveKey: c.driveKey) }
+        let there = new.all()
+        // Drives without a key are known by these, so they must follow.
+        here = here.compactMapValues { old in moved[old.folder] ?? there.first { $0.folder.lastPathComponent == old.folder.lastPathComponent } }
+        saved = (there + moved.values.filter { r in !there.contains { $0.folder == r.folder } }).sorted { $0.date > $1.date }
+        let checksThere = new.checks()
+        checks = (checksThere + unsavedChecks.filter { !checksThere.contains($0) }).sorted { $0.date > $1.date }
+        if case .saved(let old) = selection, let r = there.first(where: { $0.folder.lastPathComponent == old.lastPathComponent }) {
+            selection = .saved(r.folder)
+        }
+        refresh()
+        return left
     }
 
     /// Checks that are in the folder; one of a device that nothing could find again isn't.
@@ -348,9 +389,15 @@ import SwiftUI
     // MARK: Volumes
 
     /// What Finder can show now. A read takes the drive's volumes away for a while.
-    func openable(_ drive: DriveInfo) -> [MountedVolume] { job?.away.contains(drive.id) == true ? [] : drive.mounts }
+    func openable(_ drive: DriveInfo) -> [MountedVolume] {
+        guard job?.away.contains(drive.id) != true, returning?.drives.contains(drive.id) != true else { return [] }
+        // Not from `drive`, which can be as old as the job.
+        return drives.first { $0.id == drive.id }?.mounts ?? []
+    }
 
-    func openInFinder(_ volume: MountedVolume) { NSWorkspace.shared.open(URL(fileURLWithPath: volume.path)) }
+    func openInFinder(_ volume: MountedVolume) {
+        if !NSWorkspace.shared.open(URL(fileURLWithPath: volume.path)) { refresh() }        // it just left
+    }
 
     // MARK: Reports
 

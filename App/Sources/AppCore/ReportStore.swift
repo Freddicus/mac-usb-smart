@@ -172,10 +172,13 @@ public struct ReportStore: Sendable {
         for c in checkFiles() { try dispose(c.file) }
     }
 
-    /// Copies everything first and only then removes it here, so if something goes wrong it's all still in one place.
-    public func move(to other: ReportStore) throws {
+    /// Copies everything, lets the caller write down the new place, and only then deletes it here. So whenever
+    /// this is cut off, one of the two folders has everything, and it is the one that the caller goes by.
+    /// Returns what couldn't be deleted here.
+    @discardableResult
+    public func move(to other: ReportStore, committing commit: () -> Void = {}) throws -> [URL] {
         let fm = FileManager.default
-        guard other.directory.standardizedFileURL != directory.standardizedFileURL else { return }
+        guard other.directory.standardizedFileURL != directory.standardizedFileURL else { return [] }
         let mode: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
         let items = all().map { ($0.folder, other.directory) } + checkFiles().map { ($0.file, other.checkFolder) }
         try fm.createDirectory(at: other.directory, withIntermediateDirectories: true, attributes: mode)
@@ -186,6 +189,7 @@ public struct ReportStore: Sendable {
                 // Under a hidden name until it's complete: a half-made copy must not pass for the report. If
                 // its name is taken all the same, this fails, and the original stays.
                 let draft = folder.appendingPathComponent("." + UUID().uuidString), copy = folder.appendingPathComponent(item.lastPathComponent)
+                if fm.contentsEqual(atPath: item.path, andPath: copy.path) { continue }     // from a move that was cut off
                 defer { try? fm.removeItem(at: draft) }
                 try fm.copyItem(at: item, to: draft)
                 try fm.moveItem(at: draft, to: copy)
@@ -195,7 +199,10 @@ public struct ReportStore: Sendable {
             for copy in made { try? fm.removeItem(at: copy) }
             throw error
         }
-        for (item, _) in items { try? fm.removeItem(at: item) }
+        commit()
+        return items.map(\.0).filter { item in
+            do { try fm.removeItem(at: item); return false } catch { return true }
+        }
     }
 
     public func latest(driveKey: String) -> SavedReport? { all().first { $0.driveKey == driveKey } }

@@ -44,7 +44,11 @@ import Testing
     var installing: CheckedContinuation<Void, Never>?
     var slowInstall = false
     func install() async throws { if slowInstall { await withCheckedContinuation { installing = $0 } } }
-    func remove() async throws { state = .notInstalled }
+    var removing: CheckedContinuation<Void, Never>?
+    func remove() async throws {
+        await withCheckedContinuation { removing = $0 }
+        state = .notInstalled
+    }
     func openApprovalSettings() {}
     func stop() { stops += 1 }
     func run(_ request: HelperRequest, progress: @escaping @MainActor (String) -> Void) async -> HelperReply {
@@ -57,16 +61,21 @@ import Testing
     var isRunning: Bool { waiting != nil }
 }
 
+/// Leaves no file in the user's Preferences folder.
+private final class MemoryDefaults: UserDefaults {
+    private var values: [String: Any] = [:]
+    override func object(forKey key: String) -> Any? { values[key] }
+    override func string(forKey key: String) -> String? { values[key] as? String }
+    override func set(_ value: Any?, forKey key: String) { values[key] = value }
+    override func removeObject(forKey key: String) { values[key] = nil }
+}
+
 @MainActor private final class Bench {
     let devices = FakeDevices(), reader = FakeReader()
     let store = ReportStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-bench-\(UUID().uuidString)"))
-    let suite = "macsmart-bench-\(UUID().uuidString)"
-    lazy var preferences = Preferences(defaults: UserDefaults(suiteName: suite)!)
-    lazy var model = AppModel(devices: devices, reader: reader, store: store, preferences: preferences)
-    deinit {
-        try? FileManager.default.removeItem(at: store.directory)
-        UserDefaults.standard.removePersistentDomain(forName: suite)
-    }
+    let preferences = Preferences(defaults: MemoryDefaults())
+    lazy var model = AppModel(devices: devices, reader: reader, store: store, preferences: preferences, usualStore: store)
+    deinit { try? FileManager.default.removeItem(at: store.directory) }
 
     func until(_ what: () -> Bool) async {
         for _ in 0..<500 where !what() { try? await Task.sleep(nanoseconds: 10_000_000) }
@@ -592,4 +601,97 @@ private func checked(disk: String = "disk4", size: UInt64 = 9, _ change: (inout 
     await b.until { b.reader.isRunning }
     b.reader.finish(HelperReply(outcome: .stopped))
     await b.until { b.model.job == nil }
+}
+
+@MainActor @Test func reportsInAFolderThatIsNotThereAreNotLeftBehindSilently() async throws {
+    let b = Bench()
+    b.devices.plugIn(1, key: "K")
+    b.model.refresh()
+    await b.read(1, Bench.goodReply())
+    let archive = b.store.directory.appendingPathComponent("Archive"), away = b.store.directory.appendingPathComponent("Away")
+    try b.model.moveReports(to: archive)
+    try FileManager.default.moveItem(at: archive, to: away)          // unplugged
+    #expect(throws: (any Error).self) { try b.model.moveReports(to: nil) }
+    #expect(b.preferences.reportsFolder?.path == archive.path)
+    // Unless the user says so.
+    try b.model.moveReports(to: nil, leavingTheOldOnes: true)
+    #expect(b.preferences.reportsFolder == nil && ReportStore(directory: away).all().count == 1)
+}
+
+@MainActor @Test func aReportThatCouldNotBeSavedIsSavedInTheNewFolder() async throws {
+    let b = Bench()
+    b.devices.plugInStick(1, key: "K")
+    b.model.refresh()
+    try Data().write(to: b.store.directory)                          // a file where the folder should be
+    await b.read(b.model.drives[0].id, Bench.goodReply())
+    await b.check(checked())
+    #expect(b.model.troubles.values.first?.title == "This result couldn’t be saved")
+    let new = FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-new-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: new) }
+    try b.model.moveReports(to: new)
+    #expect(b.model.latest(b.model.drives[0]) != nil && b.model.check(b.model.drives[0]) != nil)
+    #expect(ReportStore(directory: new).all().count == 1 && ReportStore(directory: new).checks().count == 1)
+}
+
+@MainActor @Test func aDriveWithoutAKeyKeepsItsReportAfterAMove() async throws {
+    let b = Bench()
+    b.devices.adapters = [AdapterInfo(product: "Blank", vendorID: 1, productID: 2, serial: "", locationID: 1,
+                                      disks: [DiskInfo(bsdName: "disk4", content: "", isWhole: true, isVirtual: false, sizeBytes: 9)])]
+    b.model.refresh()
+    await b.read(1, Bench.goodReply())
+    let new = b.store.directory.appendingPathComponent("New")
+    try b.model.moveReports(to: new)
+    #expect(b.model.latest(b.model.drives[0])?.folder.path.hasPrefix(new.path) == true)
+    #expect(b.model.absent.isEmpty)
+    // Nor does a failed attempt to clear make it forget.
+    struct Full: Error {}
+    #expect(throws: Full.self) { try b.model.clearHistory { _ in throw Full() } }
+    #expect(b.model.latest(b.model.drives[0]) != nil)
+}
+
+@MainActor @Test func finderIsNotOfferedAVolumeThatIsNotBack() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: nil)                                    // has "Photos"
+    b.model.refresh()
+    let all = b.devices.adapters
+    b.model.start(.read, on: b.model.drives[0])
+    await b.until { b.reader.isRunning }
+    b.devices.adapters = []
+    b.reader.finish(HelperReply(outcome: .stopped))
+    await b.until { b.model.job == nil }
+    #expect(b.model.drives.count == 1 && b.model.openable(b.model.drives[0]).isEmpty)
+    b.devices.adapters = all
+    b.model.refresh()
+    #expect(b.model.openable(b.model.drives[0]).count == 1)
+    // Ejected during a check.
+    let before = b.model.drives[0]
+    b.model.start(.check, on: before)
+    await b.until { b.reader.isRunning }
+    b.devices.adapters = [AdapterInfo(product: "Adapter 1", vendorID: 1, productID: 2, serial: "", locationID: 1,
+                                      disks: [DiskInfo(bsdName: "disk4", content: "", isWhole: true, isVirtual: false, sizeBytes: 9)])]
+    b.model.refresh()
+    #expect(b.model.openable(before).isEmpty)
+    b.reader.finish(HelperReply(outcome: .stopped))
+    await b.until { b.model.job == nil }
+}
+
+@MainActor @Test func nothingStartsWhileTheHelperIsBeingTurnedOff() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: "K")
+    b.model.refresh()
+    let off = Task { try await b.model.removeHelper() }
+    await b.until { b.reader.removing != nil }
+    b.model.start(.read, on: b.model.drives[0])
+    #expect(b.model.job == nil)
+    b.reader.removing?.resume()
+    _ = await off.result
+    #expect(b.model.helper == .notInstalled)
+}
+
+@MainActor @Test func theUsualFolderIsTheOneItWasGiven() throws {
+    // So that the demo can't reach the real reports.
+    let b = Bench()
+    try b.model.moveReports(to: b.store.directory.appendingPathComponent("New"))
+    try b.model.moveReports(to: nil)
+    #expect(b.model.store.directory == b.store.directory)
 }

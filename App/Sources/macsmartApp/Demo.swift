@@ -112,6 +112,9 @@ private extension DriveReport {
             let report = ReadCheckReport(device: .init(kind: .flashDrive, name: stick.title, disk: stick.disk, capacityBytes: stick.capacity), result: r)
             try? store.save(report, date: Date().addingTimeInterval(-7200), driveKey: stick.key)
         }
+        // Never the real settings or the real reports.
+        let defaults = UserDefaults(suiteName: "macsmart-demo")!
+        defaults.removePersistentDomain(forName: "macsmart-demo")
         if screen == "unreadable", let drive = groups().first?.drives.first {
             var r = ReadCheck.Result()
             r.bytesRead = drive.capacity - 65_536
@@ -120,7 +123,7 @@ private extension DriveReport {
             let report = ReadCheckReport(device: .init(kind: .drive, name: drive.title, disk: drive.disk, capacityBytes: drive.capacity), result: r)
             try? store.save(report, date: Date().addingTimeInterval(-7200), driveKey: drive.key)
         }
-        let model = AppModel(devices: self, reader: self, store: store, preferences: Preferences(defaults: UserDefaults(suiteName: "macsmart-demo")!))
+        let model = AppModel(devices: self, reader: self, store: store, preferences: Preferences(defaults: defaults), usualStore: store)
         if let drive = model.drives.first(where: { ["unread", "reading", "approval", "privacy", "error"].contains(screen) == ($0.key?.hasPrefix("B@") == true) }) {
             model.selection = .drive(drive.id)
             if ["reading", "error", "approval", "privacy"].contains(screen) { model.start(.read, on: drive) }
