@@ -50,9 +50,14 @@ public final class CommandRun: @unchecked Sendable {
         }
 
         // Both streams are read to their end, side by side, so neither can fill up and block the command.
+        // On a thread of its own: macOS 15 has only as many shared ones as the Mac has cores while those
+        // are blocked, as this one is, and then the read would never end.
         let report = Collected()
-        let done = DispatchGroup()
-        DispatchQueue.global().async(group: done) { report.data = output.fileHandleForReading.readDataToEndOfFile() }
+        let done = DispatchSemaphore(value: 0)
+        Thread.detachNewThread {
+            report.data = output.fileHandleForReading.readDataToEndOfFile()
+            done.signal()
+        }
         var log = "", partial = Data()
         func line(_ d: Data) {
             let s = String(decoding: d, as: UTF8.self)

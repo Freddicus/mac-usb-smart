@@ -21,6 +21,7 @@ jobs:
   test:
     name: Build and test
     runs-on: macos-15          # the Mac it runs on; the oldest macOS we support is in Package.swift
+    timeout-minutes: 20        # it takes about two; without this, a test that hangs holds the Mac for six hours
     steps:
       # actions/checkout can't fetch from SHA-256 repositories (it creates a SHA-1 repo first).
       - name: Check out (SHA-256 repository)

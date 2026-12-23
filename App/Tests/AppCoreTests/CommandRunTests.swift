@@ -39,6 +39,17 @@ private func run(_ script: String, _ job: CommandRun = CommandRun(), onLine: @es
     #expect(r.report?.count == 3000 * 41)
 }
 
+@Test func aBusyMacDoesNotKeepACommandWaiting() {
+    // With every shared thread taken, the command's output must still be read. On a Mac with few cores,
+    // macOS 15 has none to spare after three blocked ones.
+    let gate = DispatchSemaphore(value: 0), ended = DispatchSemaphore(value: 0), busy = 600
+    for _ in 0..<busy { DispatchQueue.global().async { gate.wait() } }
+    Thread.detachNewThread { _ = run("echo done"); ended.signal() }
+    let result = ended.wait(timeout: .now() + 5)
+    for _ in 0..<busy { gate.signal() }
+    #expect(result == .success)
+}
+
 @Test func stoppingInterruptsOnceAndWaitsForTheCleanup() {
     // Like the real command: the first interrupt stops the drive's test, a second would cut that short.
     let job = CommandRun()
