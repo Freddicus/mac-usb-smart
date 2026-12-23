@@ -156,7 +156,12 @@ struct KnownFacts: View {
 
     var body: some View {
         if let known = model.known(drive) {
-            Section(title: known.title) { FactGrid(facts: known.facts, columns: 3).frame(maxWidth: 780, alignment: .leading).padding(.top, 6) }
+            Section(title: known.title) {
+                if let warning = known.warning {
+                    Label(warning, systemImage: "exclamationmark.triangle.fill").fontWeight(.medium).foregroundStyle(known.urgent ? Theme.failing : Theme.watch).padding(.top, 2)
+                }
+                if !known.facts.isEmpty { FactGrid(facts: known.facts, columns: 3).frame(maxWidth: 780, alignment: .leading).padding(.top, 6) }
+            }
         }
     }
 }

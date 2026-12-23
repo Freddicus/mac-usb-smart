@@ -900,3 +900,97 @@ private func checked(disk: String = "disk4", size: UInt64 = 9, _ change: (inout 
     #expect(b.model.known(drive)?.title.hasPrefix("From the last read, ") == true)
     #expect(b.model.known(drive)?.facts == b.model.latest(drive).map { ReportText($0.report).facts })
 }
+
+@MainActor private extension HelperReply {
+    /// A drive that says it is failing.
+    static var failing: HelperReply { changed { $0.summary.verdict = "failing" } }
+    /// Not enough to tell, but with a passed self-test.
+    static var poor: HelperReply {
+        changed {
+            $0.summary.verdict = "unknown"
+            $0.summary.findings = []
+            $0.selfTests = [try! JSONDecoder().decode(SelfTest.self, from: Data(#"{"typeCode":1,"type":"short","result":"passed","percentLeft":0,"loggedHours":5}"#.utf8))]
+        }
+    }
+    static func changed(_ change: (inout DriveReport) -> Void) -> HelperReply {
+        var r = DriveReport.build(transport: nil, pages: RawPages.load(directory: Bench.folder), names: .generic(note: nil))
+        change(&r)
+        return HelperReply(outcome: .report, report: Data(r.renderJSON().utf8))
+    }
+}
+
+@MainActor @Test func aFailingDriveStaysBadNews() async {
+    let b = Bench(), n = FakeNotifier()
+    b.model.notifier = n
+    b.devices.plugIn(1, key: "K")
+    b.model.refresh()
+    let drive = b.model.drives[0]
+    await b.read(1, .failing)
+    let headline = ReportText(b.model.latest(drive)!.report).headline
+    #expect(b.model.condition(drive) == .known(.failing))
+    #expect(b.model.known(drive)?.warning == headline)
+    #expect(b.model.known(drive)?.urgent == true)
+    await b.selfTest(.poor)
+    #expect(b.model.condition(drive) == .known(.failing))
+    #expect(n.told.last?.notice.title == headline)
+    #expect(n.told.last?.notice.body.hasPrefix("The self-test is over. ") == true)
+    await b.check(checked())
+    #expect(n.told.last?.notice.title == headline)
+    #expect(n.told.last?.notice.body.hasPrefix("The check is over. ") == true)
+}
+
+@MainActor @Test func whatIsKnownIncludesWhatACheckFound() async {
+    let b = Bench()
+    b.devices.plugInStick(1, key: "K")
+    b.model.refresh()
+    #expect(b.model.known(b.model.drives[0]) == nil)
+    await b.check(checked { $0.unreadable = [.init(offset: 0, length: 4)] })
+    #expect(b.model.known(b.model.drives[0])?.warning == "Copy your files off it now")
+}
+
+@MainActor @Test func aReportWithoutFactsMakesNoEmptySection() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: "K")
+    b.model.refresh()
+    await b.read(1, .changed {
+        $0.summary.verdict = "unknown"
+        $0.summary.lifeUsedPercent = nil
+        $0.summary.lifeUsedSources = []
+        $0.summary.powerOnHours = nil
+        $0.summary.powerCycles = nil
+        $0.summary.bytesWritten = nil
+        $0.summary.bytesRead = nil
+        $0.summary.temperatureCelsius = nil
+        $0.summary.findings = []
+        $0.attributes = []
+        $0.selfTests = nil
+    })
+    #expect(b.model.latest(b.model.drives[0]).map { ReportText($0.report).facts.isEmpty } == true)
+    #expect(b.model.known(b.model.drives[0]) == nil)
+}
+
+@MainActor @Test func aClickPrefersTheRightStickToOneWithoutAKey() async {
+    let b = Bench(), n = FakeNotifier()
+    b.model.notifier = n
+    b.devices.plugInStick(1, key: "A")
+    b.model.refresh()
+    await b.check(checked())
+    b.devices.adapters = []
+    b.devices.plugInStick(2, key: "A")
+    b.devices.adapters.append(AdapterInfo(product: "Stick", vendorID: 1, productID: 2, serial: "", locationID: 1,
+                                          disks: [DiskInfo(bsdName: "disk30", content: "", isWhole: true, isVirtual: false, sizeBytes: 9)], kind: .flashDrive))
+    b.model.refresh()
+    #expect(b.model.drives.first { $0.location == 1 }?.key == nil)
+    b.model.show(n.told[0].subject)
+    #expect(b.model.selectedDrive?.location == 2)
+}
+
+@MainActor @Test func aDriveToWatchIsNoEmergency() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: "K")
+    b.model.refresh()
+    await b.read(1, .changed { $0.summary.verdict = "watch" })
+    let known = b.model.known(b.model.drives[0])
+    #expect(known?.warning == ReportText(b.model.latest(b.model.drives[0])!.report).headline)
+    #expect(known?.urgent == false)
+}

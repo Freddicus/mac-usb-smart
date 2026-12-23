@@ -133,13 +133,22 @@ import SwiftUI
     }
 
     /// What to keep on screen about a drive while something runs on it.
-    func known(_ drive: DriveInfo) -> (title: String, facts: [ReportText.Fact])? {
+    func known(_ drive: DriveInfo) -> (title: String, warning: String?, urgent: Bool, facts: [ReportText.Fact])? {
+        var warning = damage(drive)?.headline
+        var urgent = warning != nil
         if let r = latest(drive) {
-            return ("From the last read, \(r.date.formatted(.relative(presentation: .named)))", ReportText(r.report).facts)
+            let text = ReportText(r.report)
+            if text.verdict == .failing || text.verdict == .watch && warning == nil {
+                warning = text.headline
+                urgent = text.verdict == .failing
+            }
+            if warning != nil || !text.facts.isEmpty {
+                return ("From the last read, \(r.date.formatted(.relative(presentation: .named)))", warning, urgent, text.facts)
+            }
         }
         // macOS's error count is from before the job, and could contradict what a check finds.
         let facts = drive.facts(withErrors: false)
-        return facts.isEmpty ? nil : ("About this \(drive.kind.noun)", facts)
+        return facts.isEmpty && warning == nil ? nil : ("About this \(drive.kind.noun)", warning, urgent, facts)
     }
 
     /// Whether the Drive menu offers a read. For a flash drive only its page does, which says what it takes.
@@ -233,11 +242,15 @@ import SwiftUI
     private func announce(_ operation: HelperRequest.Operation, of drive: DriveInfo, trouble: String?, complete: Bool) {
         guard operation != .read, preferences.announces, let job, !job.stopping, blocked == nil else { return }
         let title: String
+        var over = ""
         let result = job.tested.map { ReportText($0.report) }
-        if let done = job.checked {
+        // The new report may have been too poor to replace the one that says it is failing.
+        let failing = [result, latest(drive).map { ReportText($0.report) }].compactMap { $0 }.first { $0.verdict == .failing }
+        if let failing, result != nil || job.checked?.outcome == .passed {      // nothing good about it is news
+            title = failing.headline
+            over = operation == .check ? "The check is over. " : "The self-test is over. "
+        } else if let done = job.checked {
             title = CheckText(done).headline
-        } else if let result, result.verdict == .failing {       // bigger news than its self-test
-            title = result.headline
         } else if let result, let test = result.fact("Last self-test") {
             title = "Self-test: " + test.value.lowercased()
         } else if let trouble {
@@ -247,7 +260,7 @@ import SwiftUI
         } else { return }
         let name = (result ?? latest(drive).map { ReportText($0.report) })?.model ?? drive.title
         let body = [name, drive.volumeList].compactMap { $0 }.joined(separator: ", ")
-        notifier?.tell(Notice(title: title, body: (complete ? "" : "Not everything came back. ") + body),
+        notifier?.tell(Notice(title: title, body: over + (complete ? "" : "Not everything came back. ") + body),
                        about: Subject(drive: drive, report: job.tested?.folder))
     }
 
@@ -257,9 +270,10 @@ import SwiftUI
         let about = subject.drive
         func related(_ d: DriveInfo) -> Bool { d.key.flatMap { k in about.key.map { DriveList.sameDevice(k, $0) } } ?? false }
         // Something else can be in its place by now, and it can be in another.
-        let samePlace = drives.first { $0.id == about.id && $0.capacity == about.capacity && ($0.key == nil || about.key == nil || related($0)) }
-        let moved = drives.filter(related)
-        if let drive = samePlace ?? (moved.count == 1 ? moved[0] : nil) {
+        let same = drives.filter(related)
+        let known = same.first { $0.id == about.id } ?? (same.count == 1 ? same[0] : nil)
+        // Without a key, the place and the size have to do.
+        if let drive = known ?? drives.first(where: { $0.id == about.id && $0.capacity == about.capacity && ($0.key == nil || about.key == nil) }) {
             selection = .drive(drive.id)
         } else if let name = subject.report?.lastPathComponent, let r = saved.first(where: { $0.folder.lastPathComponent == name }) {
             selection = .saved(r.folder)
