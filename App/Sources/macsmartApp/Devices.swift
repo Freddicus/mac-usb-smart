@@ -30,8 +30,9 @@ import MacSmartDevices
             let device = USBDevices.string(&m.f_mntfromname)
             guard device.hasPrefix("/dev/"), ours.contains(String(device.dropFirst(5))) else { continue }
             let url = URL(fileURLWithPath: USBDevices.string(&m.f_mntonname))
-            let name = (try? url.resourceValues(forKeys: [.volumeNameKey]))?.volumeName ?? url.lastPathComponent
-            mounted[String(device.dropFirst(5))] = MountedVolume(name: name, path: url.path)
+            let known = try? url.resourceValues(forKeys: [.volumeNameKey, .volumeUUIDStringKey])
+            mounted[String(device.dropFirst(5))] = MountedVolume(name: known?.volumeName ?? url.lastPathComponent, path: url.path,
+                                                                 uuid: known?.volumeUUIDString)
         }
         return DriveList.groups(adapters: adapters, mounted: mounted)
     }

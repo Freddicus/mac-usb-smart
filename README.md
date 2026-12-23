@@ -91,7 +91,7 @@ The app lists every drive in a USB adapter, says what its readings mean in plain
 
 - **It needs your permission twice, the first time.** Reading a drive needs root, so the app comes with a small helper, and macOS asks you to turn it on in System Settings, under Login Items & Extensions. macOS then asks whether macsmart may use files on a removable volume, because that is what it takes a drive in a USB adapter for.
 - **The helper has no drive code of its own.** It runs the same `macsmart` command that ships in the app, for exactly three things: a read, a short self-test and an extended one. It only listens to this app, which macOS checks by its signature, and it quits when it has nothing to do.
-- **It keeps your reports,** in `~/Library/Application Support/macsmart/Reports`, so it knows a drive again when you plug it back in, in any adapter. Each one is a folder that `macsmart show` can read too. They stay on your Mac.
+- **It keeps your reports,** in `~/Library/Application Support/macsmart/Reports`, so it knows a drive again when you plug it back in, in any adapter. (A drive without partitions or a mounted volume has to be read again first.) Each one is a folder that `macsmart show` can read too. They stay on your Mac.
 - **Attribute names** come from smartmontools here too, if you have it: `brew install smartmontools`.
 - **To remove it,** use `brew uninstall --cask macsmart-app`, which also turns the helper off. Without Homebrew, run `/Applications/macsmart.app/Contents/MacOS/macsmartApp --remove-helper` before you throw the app away.
 

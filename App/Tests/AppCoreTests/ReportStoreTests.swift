@@ -116,3 +116,14 @@ private func files(_ drive: String) throws -> [String: Data] {
     #expect(done.report.selfTests?.count == count)
     #expect(done.report.selfTests?.first == logged)
 }
+
+@Test(arguments: ["return-status-sense.bin", "smart-thresholds.bin"])
+func aLostPageDoesNotMakeAFailingDriveLookBetter(page: String) throws {
+    var r = report("crucial-m4")
+    r.selfAssessment = "failing"
+    r.summary.verdict = "failing"
+    var some = try files("crucial-m4")
+    some[page] = nil
+    let done = try #require(CompletedRead(HelperReply(outcome: .report, report: Data(r.renderJSON().utf8), pages: some), names: .generic(note: nil)))
+    #expect(done.report == r)
+}

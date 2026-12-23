@@ -9,6 +9,8 @@ import SwiftUI
 
     struct Job {
         let drive: DriveInfo
+        /// This drive and the others of its set: macOS can't see their disks for now.
+        let away: Set<UInt32>
         var progress: JobProgress
         let started = Date()
         var stopping = false
@@ -68,7 +70,10 @@ import SwiftUI
     }
 
     func latest(_ drive: DriveInfo) -> SavedReport? {
-        guard let key = drive.key, drives.filter({ $0.key == key }).count == 1 else { return here[drive.id] }
+        guard let key = drive.key, drives.filter({ $0.key == key }).count == 1 else {
+            // Not if another drive is in that place now.
+            return here[drive.id].flatMap { $0.driveKey == nil || drive.key == nil || $0.driveKey == drive.key ? $0 : nil }
+        }
         return saved.first { $0.driveKey == key }
     }
 
@@ -84,12 +89,11 @@ import SwiftUI
 
     /// The last report of each drive that isn't connected, and anything the user opened.
     var absent: [SavedReport] {
-        let connected = Set(drives.compactMap(\.key))
-        var seen = Set<String>()
-        let past = saved.filter { r in
-            guard let key = r.driveKey else { return false }
-            return !connected.contains(key) && seen.insert(key).inserted
-        }
+        // Without a key, a report still says which drive it is about. That doesn't help to know the drive
+        // again before it's read, but it keeps the list to one line per drive.
+        func name(_ r: SavedReport) -> String { r.driveKey ?? r.report.drive.map { $0.model + " " + $0.serial } ?? r.folder.path }
+        var seen = Set(drives.compactMap(\.key) + drives.compactMap(latest).map(name))
+        let past = saved.filter { seen.insert(name($0)).inserted }
         return opened + past
     }
 
@@ -101,12 +105,26 @@ import SwiftUI
     func refresh() {
         helper = reader.state
         if helper == .ready, blocked?.why == .approval { blocked = nil }
-        guard job == nil else { return }          // while a drive is captured, macOS can't see its disks
-        let now = devices.groups()
-        let present = Set(now.flatMap(\.drives).map(\.id))
+        var now = devices.groups()
+        var present = Set(now.flatMap(\.drives).map(\.id))
         if let r = returning {
-            guard r.drives.isSubset(of: present) || Date() >= r.until else { return }
-            returning = nil
+            let missing = drives.filter { r.drives.contains($0.id) && !present.contains($0.id) }
+            let elsewhere = Set(now.flatMap(\.drives).compactMap(\.key))
+            let moved = missing.contains { $0.key.map(elsewhere.contains) ?? false }
+            if missing.isEmpty || moved || Date() >= r.until { returning = nil }
+        }
+        // Drives we took, or that aren't all back yet, stay as they were. The others come and go.
+        let held = job?.away ?? returning?.drives ?? []
+        if !held.isEmpty {
+            let others = now.compactMap { g -> DriveGroup? in
+                let rest = g.drives.filter { !held.contains($0.id) }
+                return rest.isEmpty ? nil : DriveGroup(id: g.id, title: g.title, drives: rest)
+            }
+            let kept = groups.compactMap { g in
+                g.drives.contains { held.contains($0.id) } ? g : others.first { $0.id == g.id }
+            }
+            now = kept + others.filter { o in !kept.contains { $0.id == o.id } }
+            present = Set(now.flatMap(\.drives).map(\.id))
         }
         groups = now
         here = here.filter { present.contains($0.key) }
@@ -125,7 +143,8 @@ import SwiftUI
         guard job == nil else { return }
         troubles[drive.id] = nil
         blocked = nil
-        job = Job(drive: drive, progress: JobProgress(operation: operation))
+        let away = Set(groups.first { $0.drives.contains(drive) }?.drives.map(\.id) ?? [drive.id])
+        job = Job(drive: drive, away: away, progress: JobProgress(operation: operation))
         Task { await perform(operation, on: drive) }
     }
 
@@ -133,7 +152,6 @@ import SwiftUI
         // Sleep would cut the USB connection in the middle of a job.
         let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Reading a drive")
         defer { ProcessInfo.processInfo.endActivity(awake) }
-        let away = Set(groups.first { $0.drives.contains(drive) }?.drives.map(\.id) ?? [drive.id])
         await run(operation, on: drive)
         let missing = job?.progress.notBack ?? []
         if !missing.isEmpty {
@@ -142,7 +160,7 @@ import SwiftUI
         }
         // With a volume missing its drive may be too, and then there is something to read about it.
         let wait = missing.isEmpty ? settleTime : settleTime * 12
-        returning = (away, Date().addingTimeInterval(wait))
+        returning = (job?.away ?? [], Date().addingTimeInterval(wait))
         job = nil
         refresh()
         Task { [weak self] in
@@ -180,9 +198,12 @@ import SwiftUI
     private func keep(_ done: CompletedRead, of drive: DriveInfo) {
         let text = ReportText(done.report)
         // A poor read must not hide what a good one found, least of all that the drive is failing.
-        if text.verdict == .unknown, let last = latest(drive), ReportText(last.report).verdict != .unknown {
-            troubles[drive.id] = Trouble(title: "The last read got too little from the drive",
-                                         text: text.explanation + " What you see here is the read before it.")
+        // But what it did find, like a failed self-test, must not get lost either.
+        let warnings = done.report.summary.findings.filter { $0.level != "note" }.map(\.message)
+        if text.verdict == .unknown, let last = latest(drive).map({ ReportText($0.report).verdict }), last != .unknown,
+           last == .failing || warnings.isEmpty {
+            let parts = [text.explanation] + warnings + ["What you see here is the read before it."]
+            troubles[drive.id] = Trouble(title: "The last read got too little from the drive", text: parts.joined(separator: " "))
             return
         }
         let report: SavedReport

@@ -71,14 +71,18 @@ public struct DiskInfo: Equatable, Sendable {
     public let sizeBytes: UInt64
     /// The partition's own UUID, which stays with the drive when it moves to another adapter.
     public let uuid: String?
+    /// A Time Machine volume (APFS). macOS keeps apps out of those unless they have Full Disk Access.
+    public let isBackup: Bool
 
-    public init(bsdName: String, content: String, isWhole: Bool, isVirtual: Bool, sizeBytes: UInt64 = 0, uuid: String? = nil) {
+    public init(bsdName: String, content: String, isWhole: Bool, isVirtual: Bool, sizeBytes: UInt64 = 0, uuid: String? = nil,
+                isBackup: Bool = false) {
         self.bsdName = bsdName
         self.content = content
         self.isWhole = isWhole
         self.isVirtual = isVirtual
         self.sizeBytes = sizeBytes
         self.uuid = uuid
+        self.isBackup = isBackup
     }
 
     /// Partition types macOS uses for AppleRAID members (MBR/APM names and GPT GUIDs,
@@ -102,7 +106,8 @@ public func disks(under entry: io_registry_entry_t) -> [DiskInfo] {
                             isWhole: registryProperty(e, "Whole") as? Bool ?? false,
                             isVirtual: hasAncestor(e, below: entry) { $0.hasPrefix("AppleRAID") || $0.hasPrefix("AppleAPFS") || $0.hasPrefix("CoreStorage") },
                             sizeBytes: (registryProperty(e, "Size") as? NSNumber)?.uint64Value ?? 0,
-                            uuid: registryProperty(e, "UUID") as? String))
+                            uuid: registryProperty(e, "UUID") as? String,
+                            isBackup: (registryProperty(e, "Role") as? [String])?.contains("Backup") ?? false))
     }
     return out
 }

@@ -246,7 +246,10 @@ func parseReadOptions(_ args: ArraySlice<String>, selfTest: Bool = false) -> Rea
 /// then the volumes are gone, so find out first, by opening the raw disk and the volumes' top folders
 /// (read-only, and nothing is read). macOS may ask the user at this point, and this waits for the answer.
 func checkPrivacyPermission(_ ds: [DiskInfo], _ mounted: [Volume]) {
-    let paths = ds.filter { $0.isWhole && !$0.isVirtual }.map { "/dev/r" + $0.bsdName } + mounted.map(\.mountPoint)
+    // A Time Machine volume says no for a reason of its own, so its answer means nothing here.
+    let backups = Set(ds.filter(\.isBackup).map(\.bsdName))
+    let folders = mounted.filter { !backups.contains($0.bsdName) }.map(\.mountPoint)
+    let paths = ds.filter { $0.isWhole && !$0.isVirtual }.map { "/dev/r" + $0.bsdName } + folders
     for path in paths {
         let fd = open(path, O_RDONLY | O_NONBLOCK)
         if fd >= 0 { close(fd); continue }

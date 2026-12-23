@@ -5,9 +5,11 @@ import MacSmartDevices
 
 public struct MountedVolume: Equatable, Sendable {
     public let name, path: String
-    public init(name: String, path: String) {
+    public let uuid: String?
+    public init(name: String, path: String, uuid: String? = nil) {
         self.name = name
         self.path = path
+        self.uuid = uuid
     }
 }
 
@@ -17,7 +19,8 @@ public struct DriveInfo: Equatable, Sendable, Identifiable {
     /// The USB location, which is how the command finds the adapter.
     public let location: UInt32
     /// The drive's partition UUIDs and its size. They stay with the drive when it moves to another
-    /// adapter. nil if it has no partitions, and then an earlier report can't be matched to it.
+    /// adapter. Partitions in an MBR have no UUIDs, so there it's the mounted volumes'. nil if it has
+    /// neither, and then an earlier report can't be matched to it.
     /// A block-by-block copy on a drive of the same size has the same key.
     public let key: String?
     public let adapter, usbID: String
@@ -36,6 +39,11 @@ public struct DriveGroup: Equatable, Sendable, Identifiable {
     public let id: String
     public let title: String
     public let drives: [DriveInfo]
+    public init(id: String, title: String, drives: [DriveInfo]) {
+        self.id = id
+        self.title = title
+        self.drives = drives
+    }
 }
 
 public enum DriveList {
@@ -47,7 +55,8 @@ public enum DriveList {
         for a in present {
             let physical = a.disks.filter { !$0.isVirtual }
             let whole = physical.filter(\.isWhole)
-            let uuids = physical.filter { !$0.isWhole }.compactMap(\.uuid).sorted()
+            var uuids = physical.filter { !$0.isWhole }.compactMap(\.uuid).sorted()
+            if uuids.isEmpty { uuids = physical.compactMap { mounted[$0.bsdName]?.uuid }.sorted() }
             var mounts: [MountedVolume] = []
             for d in a.disks { if let v = mounted[d.bsdName], !mounts.contains(v) { mounts.append(v) } }
             let size = whole.first?.sizeBytes ?? 0

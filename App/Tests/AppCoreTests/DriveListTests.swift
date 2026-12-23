@@ -72,3 +72,11 @@ let raidPair = [
     let slice = DiskInfo(bsdName: "disk4s2", content: "Apple_RAID", isWhole: false, isVirtual: false)
     #expect(DriveList.groups(adapters: [adapter(1, disks: [disk("disk4", whole: true), slice])], mounted: [:])[0].drives[0].inRAIDSet)
 }
+
+@Test func aDriveWithAnMBRIsKnownByItsVolumes() {
+    // macOS gives MBR partitions no UUID, but the file systems in them have one.
+    let a = adapter(1, disks: [disk("disk4", whole: true, size: 9), disk("disk4s1")])
+    func key(_ v: MountedVolume) -> String? { DriveList.groups(adapters: [a], mounted: ["disk4s1": v])[0].drives[0].key }
+    #expect(key(MountedVolume(name: "Stick", path: "/Volumes/Stick", uuid: "V")) == "V@9")
+    #expect(key(MountedVolume(name: "Stick", path: "/Volumes/Stick")) == nil)
+}

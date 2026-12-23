@@ -53,6 +53,9 @@ func runCommand(_ request: HelperRequest, for user: uid_t, job: CommandRun, team
           isSigned(command, as: HelperNames.requirement(identifier: HelperNames.commandIdentifier, team: team)) else {
         return HelperReply(outcome: .failed, message: "Part of the app was changed after it was signed. Reinstall macsmart.")
     }
+    // A downloaded app is quarantined, and so is the copy. The user has already let the app run, and this is
+    // the program that came with it, so macOS needn't judge it again as a loose file from the internet.
+    removexattr(command.path, "com.apple.quarantine", XATTR_NOFOLLOW)
     let (tool, arguments) = CommandRun.inSession(of: user, command, request.arguments(dumpDirectory: pages.path))
     return job.run(tool, arguments: arguments, pages: pages, progress: progress)
 }

@@ -21,7 +21,7 @@ public struct CompletedRead: Equatable, Sendable {
         defer { try? FileManager.default.removeItem(at: folder) }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         for (name, data) in reply.pages where CompletedRead.isPageName(name) {
-            try? data.write(to: folder.appendingPathComponent(name))
+            try? data.write(to: folder.appendingPathComponent(name), options: .atomic)      // all of it or nothing
         }
         var p = RawPages.load(directory: folder)
         p.adapterSilent = raw.adapterSilent
@@ -30,18 +30,20 @@ public struct CompletedRead: Equatable, Sendable {
         let ownProblems = DriveReport.build(transport: raw.transport, pages: p, names: names).problems
         var r = DriveReport.build(transport: raw.transport, pages: p,
                                   problems: raw.problems.filter { !ownProblems.contains($0) }, names: names)
-        // Not the same report without all of its pages (the disk may be full): then the helper's own
-        // is better, generic names and all.
-        guard (r.drive != nil || raw.drive == nil), r.attributes.count >= raw.attributes.count,
-              r.statistics.count >= raw.statistics.count else {
-            report = raw
-            pages = p
-            return
-        }
         // A test that just ran but that the drive didn't log. The hours can differ for one that it did:
         // the helper doesn't know the drive's own unit for them.
         func bare(_ t: SelfTest) -> SelfTest { var t = t; t.powerOnHours = nil; return t }
         if let test = raw.selfTests?.first, r.selfTests?.contains(where: { bare($0) == bare(test) }) != true { r.include(test) }
+        // Not the same report without all of its pages (the disk may be full), and a lost one can hide
+        // that the drive is failing. Then the helper's own is better, generic names and all.
+        let complete = (r.drive != nil || raw.drive == nil) && (r.selfAssessment != nil || raw.selfAssessment == nil)
+            && (r.thresholdsRead || !raw.thresholdsRead)
+        guard complete, r.attributes.count >= raw.attributes.count, r.statistics.count >= raw.statistics.count,
+              (r.selfTests?.count ?? 0) >= (raw.selfTests?.count ?? 0) else {
+            report = raw
+            pages = p
+            return
+        }
         report = r
         pages = p
     }

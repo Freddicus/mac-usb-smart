@@ -250,3 +250,84 @@ import Testing
     b.model.dismissBlocked()
     #expect(b.model.blocked == nil)
 }
+
+@MainActor @Test func aDriveSwappedDuringAnotherDrivesTestIsNotTakenForTheOldOne() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: nil)
+    b.devices.plugIn(2, key: "K")
+    await b.read(1, Bench.goodReply())
+    #expect(b.model.condition(b.model.drives[0]) == .known(.healthy))
+    b.model.start(.extendedTest, on: b.model.drives[1])
+    await b.until { b.reader.isRunning }
+    b.devices.adapters.removeFirst()
+    b.devices.changed?()
+    #expect(b.model.drives.map(\.id) == [2])
+    b.devices.plugIn(1, key: nil)
+    b.devices.changed?()
+    #expect(Set(b.model.drives.map(\.id)) == [1, 2])
+    b.reader.finish(HelperReply(outcome: .stopped))
+    await b.until { b.model.job == nil }
+    #expect(b.model.drives.first { $0.id == 1 }.map(b.model.condition) == .unread)
+}
+
+@MainActor @Test func otherDrivesComeAndGoWhileOneIsMissing() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: "K")
+    b.model.start(.read, on: b.model.drives[0])
+    await b.until { b.reader.isRunning }
+    b.reader.say("  Photos did not come back. Unplug and replug the adapter.")
+    b.devices.adapters = []
+    b.reader.finish(Bench.goodReply())
+    await b.until { b.model.job == nil }
+    #expect(b.model.drives.map(\.id) == [1])         // still there, with what to do about it
+    b.devices.plugIn(2, key: "L")
+    b.devices.changed?()
+    #expect(b.model.drives.map(\.id) == [1, 2])
+    b.devices.plugIn(3, key: "K")                    // replugged into another port
+    b.devices.changed?()
+    #expect(b.model.drives.map(\.id) == [2, 3])
+    #expect(b.model.condition(b.model.drives[1]) == .known(.healthy))
+}
+
+@MainActor private func poorReport(warning: String) -> HelperReply {
+    var pages = RawPages.load(directory: Bench.folder)
+    pages.smartData = nil
+    pages.returnStatusSense = nil
+    var poor = DriveReport.build(transport: nil, pages: pages, names: .generic(note: nil))
+    poor.summary.findings.append(.init(level: "warning", message: warning))
+    return HelperReply(outcome: .report, report: Data(poor.renderJSON().utf8))
+}
+
+@MainActor @Test func aFailedSelfTestIsShownEvenWithoutAVerdict() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: "K")
+    await b.read(1, Bench.goodReply())
+    await b.read(1, poorReport(warning: "The last self-test failed. Back up this drive."))
+    #expect(b.model.selectedReport?.report.summary.findings.contains { $0.message.hasPrefix("The last self-test failed") } == true)
+    #expect(b.model.condition(b.model.drives[0]) == .known(.unknown))
+}
+
+@MainActor @Test func aFailingDriveStaysFailingAndTheNewWarningIsMentioned() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: "K")
+    var failing = DriveReport.build(transport: nil, pages: RawPages.load(directory: Bench.folder), names: .generic(note: nil))
+    failing.selfAssessment = "failing"
+    failing.summary.verdict = "failing"
+    await b.read(1, HelperReply(outcome: .report, report: Data(failing.renderJSON().utf8)))
+    await b.read(1, poorReport(warning: "The last self-test failed. Back up this drive."))
+    #expect(b.model.condition(b.model.drives[0]) == .known(.failing))
+    #expect(b.model.troubles[1]?.text.contains("The last self-test failed.") == true)
+}
+
+@MainActor @Test func aDriveWithoutAKeyIsListedOnceItIsGone() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: nil)
+    b.model.settleTime = 0
+    await b.read(1, Bench.goodReply())
+    await b.read(1, Bench.goodReply())
+    #expect(b.model.absent.isEmpty)
+    b.devices.adapters = []
+    b.devices.changed?()
+    #expect(b.model.absent.count == 1)
+    #expect(AppModel(devices: b.devices, reader: b.reader, store: b.store).absent.count == 1)
+}
