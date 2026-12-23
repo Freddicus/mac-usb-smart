@@ -2,6 +2,10 @@
 
 Read SMART health data from a SATA drive in a USB adapter on macOS. `smartctl` can't do this on a Mac, because Apple's USB storage drivers don't pass ATA commands through.
 
+There is an app and a command, and they give the same verdict:
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/healthy-dark.png"><img src="App/Screenshots/healthy-light.png" alt="The macsmart app: a healthy 256 GB SSD, with its age, data written and share of write life used" width="100%"></picture>
+
 ```
 $ sudo macsmart read
 M4-CT256M4SSD2  256 GB SSD
@@ -22,12 +26,13 @@ Temperature:        not reported
 ## Install
 
 ```sh
-brew install freddicus/tap/macsmart
+brew install --cask freddicus/tap/macsmart-app    # the app, for macOS 13 or later
+brew install freddicus/tap/macsmart               # the command, for macOS 12 or later
 ```
 
-It's a universal binary for Apple silicon and Intel Macs, needs macOS 12 or later, and is signed and notarized. Homebrew also installs smartmontools, for drive-specific attribute names (see [Attribute names](#attribute-names-optional-smartmontools)). To skip that, add `--without-smartmontools`.
+You can install either one or both. Both run on Apple silicon and Intel Macs, and are signed and notarized. With the command, Homebrew also installs smartmontools, for drive-specific attribute names (see [Attribute names](#attribute-names-optional-smartmontools)). To skip that, add `--without-smartmontools`.
 
-Without Homebrew, download the same binary from the [Releases page](https://github.com/Freddicus/mac-usb-smart/releases). The release notes have copy-and-paste install steps. On macOS 12 to 14 that's the easier way, because Homebrew no longer fully supports them.
+Without Homebrew, download the app or the command from the [Releases page](https://github.com/Freddicus/mac-usb-smart/releases). The release notes have copy-and-paste install steps. On macOS 12 to 14 that's the easier way, because Homebrew no longer fully supports them.
 
 **On macOS 12 to 14,** nobody has told us yet how reading a real drive goes. All the tests pass on macOS 12.6 in a virtual machine, but that can't show how macOS hands over a USB adapter. If you try it, please [tell us how it went](https://github.com/Freddicus/mac-usb-smart/issues/new?template=hardware-report.yml).
 
@@ -36,7 +41,8 @@ To build it yourself instead, you need Xcode 16 or later:
 ```sh
 git clone https://github.com/Freddicus/mac-usb-smart.git
 cd mac-usb-smart
-swift build -c release          # the binary is .build/release/macsmart
+swift build -c release          # the command is .build/release/macsmart
+swift Scripts/build-app.swift   # .build/app/macsmart.app; needs a Developer ID certificate to sign with
 ```
 
 ## Use
@@ -78,16 +84,16 @@ sudo macsmart selftest           # have the drive test itself (--extended for th
 
 ## The Mac app
 
-There is also a window for it: every drive in a USB adapter in a list, what its readings mean in plain words, and buttons for the read and the self-tests. It isn't in a release yet, so for now you build it yourself. It needs macOS 13 or later, and a Developer ID certificate to sign with:
+The app lists every drive in a USB adapter, says what its readings mean in plain words, and has buttons for the read and the self-tests. It has its own copy of the command inside.
 
-```sh
-swift Scripts/build-app.swift    # .build/app/macsmart.app
-```
+<picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/testing-dark.png"><img src="App/Screenshots/testing-light.png" alt="A drive testing itself: the steps, 40% done, and a Stop Test button" width="49%"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/failing-dark.png"><img src="App/Screenshots/failing-light.png" alt="A failing drive: Copy your data off this drive now, with a button that opens it in Finder" width="49%"></picture>
 
 - **It needs your permission twice, the first time.** Reading a drive needs root, so the app comes with a small helper, and macOS asks you to turn it on in System Settings, under Login Items & Extensions. macOS then asks whether macsmart may use files on a removable volume, because that is what it takes a drive in a USB adapter for.
 - **The helper has no drive code of its own.** It runs the same `macsmart` command that ships in the app, for exactly three things: a read, a short self-test and an extended one. It only listens to this app, which macOS checks by its signature, and it quits when it has nothing to do.
 - **It keeps your reports,** in `~/Library/Application Support/macsmart/Reports`, so it knows a drive again when you plug it back in, in any adapter. Each one is a folder that `macsmart show` can read too. They stay on your Mac.
-- **To remove it,** run `macsmart.app/Contents/MacOS/macsmartApp --remove-helper` before you throw the app away.
+- **Attribute names** come from smartmontools here too, if you have it: `brew install smartmontools`.
+- **To remove it,** use `brew uninstall --cask macsmart-app`, which also turns the helper off. Without Homebrew, run `/Applications/macsmart.app/Contents/MacOS/macsmartApp --remove-helper` before you throw the app away.
 
 ## Why a Mac needs this
 
@@ -310,7 +316,7 @@ flowchart LR
 | 2026-12-22 | Insignia NS-PACS2B25(-C) `6655:a578` | Crucial m4 256 GB | UAS, USB 3 streams | Self-test log read; its entries match `smartctl`, plus an extended test that finished later |
 | 2026-12-22 | Both Insignia adapters, as an AppleRAID span | Transcend SSD220S 480 GB, with the other held | UAS, USB 3 streams | `selftest` ran the short test to the end and it passed, with progress in steps of 10%. In a second run, Ctrl-C at 50% stopped it. Both times the set came back online and remounted with no replug. |
 | 2026-12-22 | Both Insignia adapters, as an AppleRAID span | Crucial m4 256 GB, with the other held | UAS, USB 3 streams | `selftest --extended` ran to the end and it passed. The set came back online and remounted with no replug. |
-| 2026-12-23 | Both Insignia adapters, as an AppleRAID span | Each drive in turn, with the other held | UAS, USB 3 streams | Read through the Mac app and its helper. The Transcend also passed a short self-test started from the app. The set came back online and remounted. |
+| 2026-12-23 | Both Insignia adapters, as an AppleRAID span | Each drive in turn, with the other held | UAS, USB 3 streams | Read through the Mac app and its helper, after macOS asked for access to removable volumes. The Transcend also passed a short self-test started from the app, and another self-test was stopped with the Stop button. The set came back online and remounted each time, with no replug. |
 | 2026-12-21 | Realtek card reader `0bda:0306` | (no SATA) | Bulk-Only | TEST UNIT READY and INQUIRY work |
 | 2026-12-21 | Insignia, as above | Crucial m4 | Bulk-Only | No answers; the adapter needs UAS once macOS has used it |
 
@@ -343,7 +349,6 @@ Ideas, roughly in order. Nothing here writes to a drive; that stays a hard rule.
 - **More bridges.** ASMedia, JMicron and Realtek SATA bridges, and the USB 2 (Bulk-Only) path, need testing on real hardware. Results go in the table above.
 - **NVMe in USB enclosures.** Realtek RTL9210 and JMicron JMS583 bridges pass NVMe health data through vendor commands. It's a bigger piece of work.
 - **Watching.** A `launchd` job that checks drives on a schedule and notifies when a verdict gets worse.
-- **The Mac app in Homebrew,** as a notarized cask next to the command.
 
 ## License
 

@@ -1,5 +1,5 @@
-// Release macsmart: test, build a universal binary, sign it with a Developer ID, notarize it,
-// tag (GPG-signed) and publish a GitHub release. Signing happens here, on the maintainer's Mac,
+// Release macsmart: test, build the universal command and the Mac app (Scripts/build-app.swift), sign
+// them with a Developer ID, notarize them, tag (GPG-signed) and publish a GitHub release. Signing happens here, on the maintainer's Mac,
 // so the Developer ID private key never leaves the keychain.
 //
 //   swift Scripts/release.swift 1.0.0 --dry-run     everything except tag, push and publish
@@ -63,24 +63,24 @@ func run(_ args: [String], in directory: String? = nil, stream: Bool = false, al
 
 // MARK: - Oldest macOS
 
-/// The oldest macOS that Package.swift asks for, like "12".
-func oldestMacOS() -> String {
-    let package = (try? String(contentsOfFile: "Package.swift", encoding: .utf8)) ?? ""
+/// The oldest macOS that a Package.swift asks for, like "12": the command's, or "App/Package.swift".
+func oldestMacOS(_ path: String = "Package.swift") -> String {
+    let package = (try? String(contentsOfFile: path, encoding: .utf8)) ?? ""
     guard let match = package.range(of: #"\.macOS\(\.v[0-9]+\)"#, options: .regularExpression) else {
-        die("no .macOS(.vNN) in Package.swift")
+        die("no .macOS(.vNN) in \(path)")
     }
     return package[match].filter(\.isNumber)
 }
 
 /// Check that every architecture in the binary really runs on that macOS. A newer Swift can quietly
 /// raise the minimum to the oldest one it still supports.
-func checkOldestMacOS(_ binary: String) {
-    let wanted = oldestMacOS() + ".0"
+func checkOldestMacOS(_ binary: String, package: String = "Package.swift") {
+    let wanted = oldestMacOS(package) + ".0"
     for arch in run(["lipo", "-archs", binary]).out.split(separator: " ").map(String.init) {
         let lines = run(["xcrun", "vtool", "-arch", arch, "-show-build", binary]).out.split(separator: "\n")
         let found = lines.map { $0.split(separator: " ") }.first { $0.first == "minos" }?.last.map(String.init)
         guard found == wanted else {
-            die("the \(arch) binary needs macOS \(found ?? "?"), but Package.swift says \(wanted): \(binary)")
+            die("the \(arch) binary needs macOS \(found ?? "?"), but \(package) says \(wanted): \(binary)")
         }
     }
 }
@@ -350,12 +350,30 @@ guard details.contains("Authority=Developer ID Application"), details.contains("
     die("the signature is missing a Developer ID authority or a secure timestamp:\n\(details)")
 }
 
-run(["ditto", "-c", "-k", "--norsrc", "--noextattr", "--noqtn", "--keepParent", folder, zip])
+func archive(_ item: String, to zip: String) {
+    try? FileManager.default.removeItem(atPath: zip)
+    run(["ditto", "-c", "-k", "--norsrc", "--noextattr", "--noqtn", "--keepParent", item, zip])
+}
+archive(folder, to: zip)
 
-if skipNotarize {
-    say("Skipping notarization (dry run)")
-} else {
-    say("Notarizing (this usually takes a minute or two)")
+say("Building the Mac app")
+run(["swift", "Scripts/build-app.swift", "--identity", signer.hash], in: worktree)
+let app = stageRoot + "/macsmart.app"
+run(["ditto", worktree + "/.build/app/macsmart.app", app])
+let appVersion = run(["plutil", "-extract", "CFBundleShortVersionString", "raw", app + "/Contents/Info.plist"]).out
+guard appVersion == version else { die("the app says it is version \(appVersion)") }
+for program in ["macsmart", "macsmartHelper", "macsmartApp"] {
+    let path = app + "/Contents/MacOS/" + program
+    let archs = run(["lipo", "-archs", path]).out
+    guard archs.contains("arm64"), archs.contains("x86_64") else { die("\(program): expected arm64 and x86_64, got \(archs)") }
+    checkOldestMacOS(path, package: program == "macsmart" ? "Package.swift" : "App/Package.swift")
+}
+let appZipName = "macsmart-app-\(version).zip"
+let appZip = stageRoot + "/" + appZipName
+archive(app, to: appZip)
+
+func notarize(_ zip: String) {
+    say("Notarizing \((zip as NSString).lastPathComponent) (this usually takes a minute or two)")
     let result = run(["xcrun", "notarytool", "submit", zip, "--keychain-profile", notaryProfile,
                       "--wait", "--timeout", "30m", "--output-format", "json"], allowFailure: true).out
     // stdout should be just the JSON; if anything precedes it, parse from the first "{".
@@ -369,11 +387,30 @@ if skipNotarize {
         die("notarization result: \(status ?? result)")
     }
     say("Notarization accepted (\(id ?? "?"))")
-    // A bare command-line binary can't be stapled; Gatekeeper checks the ticket online.
+}
+if skipNotarize {
+    say("Skipping notarization (dry run)")
+} else {
+    notarize(zip)          // a bare command can't be stapled; Gatekeeper checks the ticket online
+    notarize(appZip)
+    run(["xcrun", "stapler", "staple", app])
+    archive(app, to: appZip)
+    // What a user gets, judged as macOS will judge it.
+    let unpacked = stageRoot + "/unpacked"
+    run(["ditto", "-x", "-k", appZip, unpacked])
+    run(["xcrun", "stapler", "validate", unpacked + "/macsmart.app"])
+    let verdict = run(["spctl", "--assess", "--type", "execute", "-vv", unpacked + "/macsmart.app"], withStderr: true).out
+    guard verdict.contains("source=Notarized Developer ID") else { die("Gatekeeper says:\n\(verdict)") }
+    try? FileManager.default.removeItem(atPath: unpacked)
 }
 
-let sha = run(["shasum", "-a", "256", zip]).out.split(separator: " ").first.map(String.init) ?? ""
-try! "\(sha)  \(zipName)\n".write(toFile: zip + ".sha256", atomically: true, encoding: .utf8)
+func checksum(_ zip: String) -> String {
+    let sha = run(["shasum", "-a", "256", zip]).out.split(separator: " ").first.map(String.init) ?? ""
+    try! "\(sha)  \((zip as NSString).lastPathComponent)\n".write(toFile: zip + ".sha256", atomically: true, encoding: .utf8)
+    return sha
+}
+let sha = checksum(zip)
+let appSHA = checksum(appZip)
 
 // Release notes: commits since the previous tag.
 let previous = run(["git", "describe", "--tags", "--abbrev=0", "--exclude", tag, releaseCommit], allowFailure: true)
@@ -385,6 +422,18 @@ let signerOrg = signer.name.replacingOccurrences(of: "Developer ID Application: 
 let notes = """
     ## Install
 
+    With Homebrew:
+
+    ```sh
+    brew install freddicus/tap/macsmart               # the command
+    brew install --cask freddicus/tap/macsmart-app    # the Mac app
+    ```
+
+    **The Mac app without Homebrew:** download `\(appZipName)` below, unzip it and move macsmart to your \
+    Applications folder. It needs macOS \(oldestMacOS("App/Package.swift")) or later.
+
+    **The command without Homebrew:**
+
     ```sh
     curl -LO https://github.com/Freddicus/mac-usb-smart/releases/download/\(tag)/\(zipName)
     shasum -a 256 -c <(echo "\(sha)  \(zipName)")
@@ -394,8 +443,8 @@ let notes = """
     macsmart --version
     ```
 
-    Universal binary for Apple silicon and Intel Macs, macOS \(oldestMacOS()) or later. Signed with a Developer ID \
-    (\(signerOrg)) and notarized by Apple. \
+    The command needs macOS \(oldestMacOS()) or later. Both are universal, for Apple silicon and Intel Macs, \
+    signed with a Developer ID (\(signerOrg)) and notarized by Apple. \
     For drive-specific attribute names, also `brew install smartmontools` (optional).
 
     ## Changes\(previous.status == 0 ? " since \(previous.out)" : "")
@@ -411,6 +460,8 @@ if dryRun {
         Artifacts:  \(stageRoot)/
           \(zipName)
           \(zipName).sha256  (\(sha))
+          \(appZipName)
+          \(appZipName).sha256  (\(appSHA))
           notes.md
         A real run would also: \(bumpVersion ? "commit the version bump, " : "")create signed tag \(tag), \
         push main and the tag, and publish the GitHub release.
@@ -448,7 +499,7 @@ say("Pushing main and \(tag)")
 // Atomic: either both main and the tag reach GitHub, or neither does.
 run(["git", "push", "--atomic", "origin", "main", tag], stream: true)
 say("Publishing the GitHub release")
-var releaseArgs = ["gh", "release", "create", tag, zip, zip + ".sha256", "--title", "macsmart \(version)",
+var releaseArgs = ["gh", "release", "create", tag, zip, zip + ".sha256", appZip, appZip + ".sha256", "--title", "macsmart \(version)",
                    "--notes-file", stageRoot + "/notes.md", "--verify-tag"]
 if version.contains("-") { releaseArgs += ["--prerelease", "--latest=false"] }   // e.g. 1.1.0-rc.1
 run(releaseArgs, stream: true)

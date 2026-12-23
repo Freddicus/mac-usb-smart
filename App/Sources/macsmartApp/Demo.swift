@@ -33,7 +33,7 @@ private extension DriveReport {
 ///     .build/app-debug/macsmart.app/Contents/MacOS/macsmartApp
 /// MACSMART_LOOK=light or dark overrides the system's appearance. MACSMART_PICTURE=file.png saves a
 /// picture of the window and quits, which works even while the Mac is locked; MACSMART_SIZE=760x520
-/// sets the window's size first.
+/// sets the window's size first, and MACSMART_FRONT=1 brings it to the front, for a picture of an active window.
 /// Screens: healthy, unread, watch, failing, unknown, reading, testing, approval, privacy, error, empty, readings.
 @MainActor final class Demo: DeviceSource, DriveReader {
     let screen: String
@@ -116,6 +116,10 @@ private extension DriveReport {
         let size = (ProcessInfo.processInfo.environment["MACSMART_SIZE"] ?? "1120x780").split(separator: "x").compactMap { Double($0) }
         guard size.count == 2, let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return }
         window.setFrame(NSRect(x: 100, y: 100, width: size[0], height: size[1]), display: true)
+        if ProcessInfo.processInfo.environment["MACSMART_FRONT"] != nil {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+        }
     }
 
     /// The window draws itself, so there is no need for the screen. A sheet is drawn in its place.
@@ -136,7 +140,7 @@ private extension DriveReport {
                 DiskInfo(bsdName: "disk9s1", content: "", isWhole: false, isVirtual: true),
             ], raidSets: ["SET"])
         }
-        return DriveList.groups(adapters: [adapter(1, 256_060_514_304, "A"), adapter(2, 480_103_981_056, "B")], mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/")])
+        return DriveList.groups(adapters: [adapter(1, screen == "failing" ? 1_000_204_886_016 : 256_060_514_304, "A"), adapter(2, 480_103_981_056, "B")], mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/")])
     }
     func watch(_ changed: @escaping @MainActor () -> Void) {}
     func install() async throws {}

@@ -12,7 +12,7 @@ struct Sidebar: View {
                         let report = model.latest(drive).map { ReportText($0.report) }
                         let condition = model.condition(drive)
                         Row(condition: condition, title: report?.model ?? "Drive in \(drive.adapter)",
-                            subtitle: "\(drive.size), \(condition.word)")
+                            subtitle: "\(drive.size), \(condition.word)", selected: model.selection == .drive(drive.id))
                             .tag(AppModel.Selection.drive(drive.id))
                     }
                 }
@@ -22,7 +22,8 @@ struct Sidebar: View {
                     ForEach(model.absent) { r in
                         let text = ReportText(r.report)
                         Row(condition: .known(text.verdict), title: text.model,
-                            subtitle: "Read \(r.date.formatted(date: .abbreviated, time: .omitted))")
+                            subtitle: "Read \(r.date.formatted(date: .abbreviated, time: .omitted))",
+                            selected: model.selection == .saved(r.folder))
                             .tag(AppModel.Selection.saved(r.folder))
                     }
                 }
@@ -34,12 +35,20 @@ struct Sidebar: View {
     private struct Row: View {
         let condition: Condition
         let title, subtitle: String
+        let selected: Bool
+        @Environment(\.colorScheme) private var scheme
+
         var body: some View {
             HStack(spacing: 9) {
                 if condition == .busy {
                     ProgressView().controlSize(.small).frame(width: 18)
                 } else {
-                    Image(systemName: condition.symbol).foregroundStyle(condition.color).font(.system(size: 15)).frame(width: 18)
+                    // The selected row takes the user's accent color, which can be the symbol's own: a white
+                    // disc keeps a green check visible on green.
+                    Image(systemName: condition.symbol).foregroundStyle(condition.color).font(.system(size: 15))
+                        .background { if selected { Circle().fill(.white).padding(-1.5) } }
+                        .environment(\.colorScheme, selected ? .light : scheme)
+                        .frame(width: 18)
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).lineLimit(1).truncationMode(.middle)

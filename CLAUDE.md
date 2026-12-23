@@ -35,10 +35,11 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **`swift Scripts/build-app.swift [--debug]`** makes the signed `macsmart.app`. Only the debug build has the demo mode in `Demo.swift`, which shows every screen from the fixtures and can save a picture of its own window. Look at the screens in light and dark after a change to a view.
 - **The helper must stay a thin launcher.** It runs as root and starts only the bundled `macsmart`, with arguments built by `HelperRequest`. Drive code belongs in the command. A new kind of request needs an enum case and a test that pins its exact arguments; never pass on a string from the app.
 - **Who may talk to whom:** the app and the helper check each other's Developer ID signature, team and identifier, and the helper checks a private copy of the command before it runs it. Builds signed another way can't read a drive.
-- **The helper starts the command in the caller's login session** (`launchctl asuser`). A system daemon belongs to no session, so macOS can't ask the user about removable volumes and just denies it. Another developer reports that Full Disk Access doesn't help a daemon either (Apple Developer Forums thread 857720).
+- **The helper starts the command in the caller's login session** (`launchctl asuser`). A system daemon belongs to no session, so macOS can't ask the user about removable volumes and just denies it. With it, macOS shows its usual prompt, once (verified 2026-12-23 on macOS 27.2). Another developer reports that Full Disk Access doesn't help a daemon (Apple Developer Forums thread 857720).
 - **The helper updates by build number.** `CFBundleVersion` differs in every build, and the app registers the helper again when the running one has another number.
 - **Progress comes from the command's messages on stderr** (`JobProgress`). When you reword one in `Sources/macsmart`, update `JobProgress` and its test.
 - **Saved reports hold serial numbers.** They stay in Application Support with mode 700. "Copy Report" leaves the serial out.
+- **The README's pictures** (`App/Screenshots`) come from the demo mode, never from a real drive.
 - **The icon** is drawn by `swift Scripts/app-icon.swift`.
 
 ## smartmontools' drivedb.h (optional, runtime only)
@@ -114,11 +115,11 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 
 - **Versions follow semver.** The public interface is the CLI flags, the exit codes and the JSON layout (`schemaVersion`). Breaking any of them means a major bump.
 - **`swift Scripts/release.swift X.Y.Z --dry-run`** runs everything except tagging, pushing and publishing. Its artifacts go to `.build/release-artifacts/`. Without `--dry-run` it makes the release:
-  - tests, here and with CI's Swift version, then a universal build (arm64 + x86_64);
+  - tests, here and with CI's Swift version, then universal builds (arm64 + x86_64) of the command and the app;
   - signs with the Developer ID that expires last, with a secure timestamp and the hardened runtime;
-  - notarizes;
+  - notarizes both, staples the ticket to the app, and asks Gatekeeper about the result;
   - commits the version bump, makes a GPG-signed tag, pushes, and publishes the GitHub release.
-- **After a release, update the Homebrew formula** in `Freddicus/homebrew-tap` (`Formula/macsmart.rb`): the version in `url`, `sha256` from the release's `.sha256` file, and `depends_on macos:` if the oldest macOS changed (12 is `:monterey`). `release.swift` doesn't do it. Then check it with `brew update`, `brew upgrade macsmart` and `brew test freddicus/tap/macsmart`.
+- **After a release, update the Homebrew formula and the cask** (`Casks/macsmart-app.rb`: `version` and `sha256`) in `Freddicus/homebrew-tap` (`Formula/macsmart.rb`): the version in `url`, `sha256` from the release's `.sha256` file, and `depends_on macos:` if the oldest macOS changed (12 is `:monterey`). `release.swift` doesn't do it. Then check it with `brew update`, `brew upgrade macsmart` and `brew test freddicus/tap/macsmart`.
 - **Leave the checkout alone while it runs.** If `main` or a file changes during the build or notarization, it stops before committing, tagging or publishing.
 - **It builds in its own git worktree,** `.build/release-worktree`, which is kept between runs. The main checkout is only written to when a real run commits the version bump.
 - **Signing happens on the maintainer's Mac, by design.** The Freddicus Game Studios Developer ID key stays in the keychain and is never put in GitHub secrets. CI only builds and tests.
