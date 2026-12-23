@@ -9,7 +9,14 @@ extension AppModel {
         #if DEBUG
         if let demo = Demo.fromEnvironment() { return demo.model() }
         #endif
-        return AppModel(devices: USBDevices(), reader: HelperClient(), store: Preferences().store)
+        let model = AppModel(devices: USBDevices(), reader: HelperClient(), store: Preferences().store)
+        // Notifications only work, and don't crash, in a real app bundle.
+        if Bundle.main.bundleIdentifier != nil {
+            let announcer = Announcer()
+            announcer.opened = { [weak model] in model?.show($0) }
+            model.notifier = announcer
+        }
+        return model
     }
 }
 

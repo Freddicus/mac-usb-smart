@@ -24,6 +24,12 @@ public final class Preferences: @unchecked Sendable {        // UserDefaults doe
         chosen.lastPathComponent == folderName ? chosen : chosen.appendingPathComponent(folderName, isDirectory: true)
     }
 
+    /// A notification when a check or a self-test is over.
+    public var announces: Bool {
+        get { defaults.object(forKey: "announces") as? Bool ?? true }
+        set { defaults.set(newValue as Any, forKey: "announces") }
+    }
+
     public var names: DriveDBChoice {
         get {
             switch defaults.string(forKey: "attributeNames") {

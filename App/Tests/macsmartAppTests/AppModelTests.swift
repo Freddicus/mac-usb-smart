@@ -695,3 +695,64 @@ private func checked(disk: String = "disk4", size: UInt64 = 9, _ change: (inout 
     try b.model.moveReports(to: nil)
     #expect(b.model.store.directory == b.store.directory)
 }
+
+@MainActor private final class FakeNotifier: Notifier {
+    var asked = 0
+    var told: [(notice: Notice, drive: UInt64)] = []
+    func prepare() { asked += 1 }
+    func tell(_ notice: Notice, about drive: UInt64) { told.append((notice, drive)) }
+}
+
+@MainActor @Test func theEndOfACheckIsAnnounced() async {
+    let b = Bench(), n = FakeNotifier()
+    b.model.notifier = n
+    b.devices.plugInStick(1, key: "K")
+    b.model.refresh()
+    await b.check(checked())
+    #expect(n.asked == 1)
+    #expect(n.told.map(\.notice) == [Notice(title: "All of it could be read", body: "Stick, Photos")])
+    #expect(n.told.first?.drive == b.model.drives[0].id)
+    // Bad news, even if the result couldn't be saved.
+    try? FileManager.default.removeItem(at: b.store.directory)
+    try? Data().write(to: b.store.directory)
+    await b.check(checked { $0.unreadable = [.init(offset: 0, length: 4)] })
+    #expect(n.told.last?.notice.title == "Copy your files off it now")
+    await b.check(HelperReply(outcome: .failed, message: "no answer"))
+    #expect(n.told.last?.notice.title == "The check didn’t work")
+}
+
+@MainActor @Test func aSelfTestIsAnnouncedWithItsResult() async {
+    let b = Bench(), n = FakeNotifier()
+    b.model.notifier = n
+    b.devices.plugIn(1, key: nil)                                    // has "Photos"
+    b.model.refresh()
+    var r = DriveReport.build(transport: nil, pages: RawPages.load(directory: Bench.folder), names: .generic(note: nil))
+    r.selfTests = [try! JSONDecoder().decode(SelfTest.self, from: Data(#"{"typeCode":1,"type":"short","result":"passed","percentLeft":0,"loggedHours":5}"#.utf8))]
+    b.model.start(.shortTest, on: b.model.drives[0])
+    await b.until { b.reader.isRunning }
+    b.reader.finish(HelperReply(outcome: .report, report: Data(r.renderJSON().utf8)))
+    await b.until { b.model.job == nil }
+    #expect(n.told.count == 1)
+    #expect(n.told.first?.notice.title.hasPrefix("Self-test: ") == true)
+    #expect(n.told.first?.notice.body.contains("Photos") == true)
+}
+
+@MainActor @Test func whatTheUserSeesOrDidThemselvesIsNotAnnounced() async {
+    let b = Bench(), n = FakeNotifier()
+    b.model.notifier = n
+    b.devices.plugIn(1, key: "K")
+    b.model.refresh()
+    await b.read(1, Bench.goodReply())                               // seconds, not hours
+    #expect(n.asked == 0)
+    b.model.start(.check, on: b.model.drives[0])
+    await b.until { b.reader.isRunning }
+    b.model.stop()
+    b.reader.finish(HelperReply(outcome: .stopped))
+    await b.until { b.model.job == nil }
+    await b.check(HelperReply(outcome: .denied))                     // the window asks for something instead
+    #expect(n.told.isEmpty)
+    b.preferences.announces = false
+    let asked = n.asked
+    await b.check(checked())
+    #expect(n.told.isEmpty && n.asked == asked)
+}

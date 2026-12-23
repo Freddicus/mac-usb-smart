@@ -90,7 +90,7 @@ private final class Place {
     // What a copy looks like when macsmart was killed during it: the folder, without what belongs in it.
     let name = p.store.all()[0].folder.lastPathComponent
     try FileManager.default.createDirectory(at: p.other.directory.appendingPathComponent(name), withIntermediateDirectories: true)
-    try? p.store.move(to: p.other)
+    _ = try? p.store.move(to: p.other)
     #expect(p.store.all().count + p.other.all().count == 1)
 }
 
@@ -119,4 +119,11 @@ private final class Place {
     var then = (old: 0, new: 0)
     try p.store.move(to: p.other) { then = (p.store.all().count, p.other.all().count) }
     #expect(then == (1, 1))
+}
+
+@Test func announcementsAreOnUntilTurnedOff() {
+    let d = MemoryDefaults()
+    #expect(Preferences(defaults: d).announces)
+    Preferences(defaults: d).announces = false
+    #expect(!Preferences(defaults: d).announces)
 }

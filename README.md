@@ -118,6 +118,7 @@ The app lists every drive in a USB adapter, every flash drive and every memory c
 - **It keeps your reports,** in `~/Library/Application Support/macsmart/Reports` unless you choose another folder in Settings, so it knows a drive again when you plug it back in, in any adapter. (A drive without partitions or a mounted volume has to be read again first.) Each one is a folder that `macsmart show` can read too. macsmart doesn't send them anywhere. Settings (Command-comma) can also clear them, which moves them to the Trash.
 - **Attribute names** come from smartmontools here too, if you have it: `brew install smartmontools`. In Settings you can choose another `drivedb.h`, or generic names only.
 - **Drives with a mounted volume** can be opened in Finder from the toolbar, the Drive menu, or by right-clicking them in the sidebar.
+- **It tells you when a check or self-test is over,** with a notification, if you're in another app by then. macOS asks for your permission the first time. Settings can turn it off.
 - **The command has no settings.** Under `sudo` it would find root's instead of yours. Its flags do the same: `--drivedb`, `--no-drivedb` and `--dump`.
 - **To remove it,** use `brew uninstall --cask macsmart-app`, which also turns the helper off. Without Homebrew, turn the helper off in Settings, or run `/Applications/macsmart.app/Contents/MacOS/macsmartApp --remove-helper` before you throw the app away.
 

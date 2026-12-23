@@ -12,6 +12,9 @@ struct SettingsView: View {
     @State private var choice = Names.automatic
     @State private var names: (text: String, isProblem: Bool) = ("", false)
 
+    @State private var announces = true
+    @State private var notificationsAllowed = true
+
     private struct Destination { var folder: URL? }
     private enum Names: Hashable { case automatic, file, off }
 
@@ -55,6 +58,18 @@ struct SettingsView: View {
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 note("The next read uses this. The verdict doesn’t depend on it, apart from a few SSDs that reuse a number.")
             }
+            SwiftUI.Section("Notifications") {
+                Toggle("Tell me when a check or self-test is over", isOn: $announces)
+                if announces && !notificationsAllowed {
+                    LabeledContent {
+                        Button("Open System Settings") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(url) }
+                        }
+                    } label: { Text("macOS doesn’t let macsmart show notifications.").font(.system(size: 12)).foregroundStyle(Theme.failing) }
+                } else {
+                    note("Only while you’re in another app.")
+                }
+            }
             SwiftUI.Section("Helper") {
                 LabeledContent("Reads drives as root, when you ask") {
                     HStack {
@@ -73,6 +88,9 @@ struct SettingsView: View {
         .frame(width: 560)
         .fixedSize(horizontal: false, vertical: true)
         .onAppear(perform: load)
+        .task { await askMacOS() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await askMacOS() } }
+        .onChange(of: announces) { model.preferences.announces = $0 }
         .onChange(of: choice) { new in choose(new) }
         .confirmationDialog("Clear the history?", isPresented: $confirmingClear) {
             Button("Move to Trash", role: .destructive) { attempt { try model.clearHistory() } }
@@ -137,6 +155,10 @@ struct SettingsView: View {
 
     // MARK: The database
 
+    private func askMacOS() async {
+        if Bundle.main.bundleIdentifier != nil { notificationsAllowed = await Announcer.allowed() }
+    }
+
     private func load() {
         switch model.preferences.names {
         case .automatic: choice = .automatic
@@ -144,6 +166,7 @@ struct SettingsView: View {
         case .off: choice = .off
         }
         names = model.preferences.describeNames()
+        announces = model.preferences.announces
     }
 
     private func choose(_ new: Names) {

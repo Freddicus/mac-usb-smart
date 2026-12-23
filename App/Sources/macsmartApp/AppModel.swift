@@ -55,6 +55,7 @@ import SwiftUI
     private let reader: DriveReader
     @Published private(set) var store: ReportStore
     let preferences: Preferences
+    var notifier: Notifier?
     /// Where the reports are unless the user chose another folder.
     private let usualStore: ReportStore
     @Published private(set) var removingHelper = false
@@ -197,6 +198,7 @@ import SwiftUI
             let before = troubles[drive.id].map { $0.title + ". " + $0.text + "\n" } ?? ""
             troubles[drive.id] = Trouble(title: "Not everything came back", text: before + missing.map(ReportText.sentence).joined(separator: "\n"))
         }
+        announce(operation, of: drive)
         guard job?.away.isEmpty == false else {          // it never left
             job = nil
             return refresh()
@@ -212,6 +214,28 @@ import SwiftUI
         }
     }
 
+    /// Not for a read, which takes seconds, nor for what the user stopped or still has to allow.
+    private func announce(_ operation: HelperRequest.Operation, of drive: DriveInfo) {
+        guard operation != .read, preferences.announces, let job, !job.stopping, blocked == nil else { return }
+        let title: String
+        if operation == .check, let c = check(drive), c.date >= job.started {
+            title = CheckText(c.report).headline
+        } else if operation != .check, let r = latest(drive), r.date >= job.started {
+            let text = ReportText(r.report)
+            // A failing drive is bigger news than its self-test.
+            title = text.verdict == .failing ? text.headline : "Self-test: " + (text.fact("Last self-test")?.value.lowercased() ?? "over")
+        } else if let trouble = troubles[drive.id] {
+            title = trouble.title
+        } else { return }
+        let name = latest(drive).map { ReportText($0.report).model } ?? drive.title
+        notifier?.tell(Notice(title: title, body: [name, drive.volumeList].compactMap { $0 }.joined(separator: ", ")), about: drive.id)
+    }
+
+    /// The user clicked a notification.
+    func show(_ drive: UInt64) {
+        if drives.contains(where: { $0.id == drive }) { selection = .drive(drive) }
+    }
+
     private func run(_ operation: HelperRequest.Operation, on drive: DriveInfo) async {
         do { try await reader.install() } catch {
             troubles[drive.id] = Trouble(title: "macsmart couldn’t set up its helper", text: error.localizedDescription)
@@ -223,6 +247,7 @@ import SwiftUI
             return
         }
         guard job?.stopping != true else { return }          // stopped before there was anything to stop
+        if operation != .read && preferences.announces { notifier?.prepare() }
         let request: HelperRequest
         if operation == .check {
             guard let number = UInt16(drive.disk.dropFirst(4)) else { return }
