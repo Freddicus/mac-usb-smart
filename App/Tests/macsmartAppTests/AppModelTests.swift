@@ -44,6 +44,7 @@ import Testing
     var installing: CheckedContinuation<Void, Never>?
     var slowInstall = false
     func install() async throws { if slowInstall { await withCheckedContinuation { installing = $0 } } }
+    func remove() async throws { state = .notInstalled }
     func openApprovalSettings() {}
     func stop() { stops += 1 }
     func run(_ request: HelperRequest, progress: @escaping @MainActor (String) -> Void) async -> HelperReply {
@@ -59,8 +60,13 @@ import Testing
 @MainActor private final class Bench {
     let devices = FakeDevices(), reader = FakeReader()
     let store = ReportStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-bench-\(UUID().uuidString)"))
-    lazy var model = AppModel(devices: devices, reader: reader, store: store)
-    deinit { try? FileManager.default.removeItem(at: store.directory) }
+    let suite = "macsmart-bench-\(UUID().uuidString)"
+    lazy var preferences = Preferences(defaults: UserDefaults(suiteName: suite)!)
+    lazy var model = AppModel(devices: devices, reader: reader, store: store, preferences: preferences)
+    deinit {
+        try? FileManager.default.removeItem(at: store.directory)
+        UserDefaults.standard.removePersistentDomain(forName: suite)
+    }
 
     func until(_ what: () -> Bool) async {
         for _ in 0..<500 where !what() { try? await Task.sleep(nanoseconds: 10_000_000) }
@@ -544,4 +550,46 @@ private func checked(disk: String = "disk4", size: UInt64 = 9, _ change: (inout 
     await b.check(checked())
     #expect(b.model.check(b.model.drives[0])?.report.outcome == .passed)
     #expect(b.model.condition(b.model.drives[0]) == .unread)
+}
+
+@MainActor @Test func clearedHistoryIsGoneFromTheWindowToo() async throws {
+    let b = Bench()
+    b.devices.plugIn(1, key: "K")
+    b.model.refresh()
+    await b.read(1, Bench.goodReply())
+    await b.check(checked())
+    try b.model.clearHistory { try FileManager.default.removeItem(at: $0) }
+    #expect(b.model.condition(b.model.drives[0]) == .unread)
+    #expect(b.model.saved.isEmpty && b.model.checks.isEmpty)
+    #expect(b.model.selection == .drive(1))
+}
+
+@MainActor @Test func reportsGoToTheNewFolderAfterAMove() async throws {
+    let b = Bench()
+    b.devices.plugIn(1, key: "K")
+    b.model.refresh()
+    await b.read(1, Bench.goodReply())
+    let new = b.store.directory.appendingPathComponent("New")
+    try b.model.moveReports(to: new)
+    #expect(b.model.latest(b.model.drives[0])?.folder.path.hasPrefix(new.path) == true)
+    #expect(b.preferences.reportsFolder?.path == new.path)
+    await b.read(1, Bench.goodReply())
+    #expect(ReportStore(directory: new).all().count == 2)
+}
+
+@MainActor @Test func volumesOpenInFinderOnlyWhileTheyAreThere() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: nil)                        // disk4s1, "Photos"
+    b.model.refresh()
+    #expect(b.model.openable(b.model.drives[0]).map(\.name) == ["Photos"])
+    b.model.start(.read, on: b.model.drives[0])
+    await b.until { b.reader.isRunning }
+    #expect(b.model.openable(b.model.drives[0]).isEmpty) // it is offline now
+    b.reader.finish(HelperReply(outcome: .stopped))
+    await b.until { b.model.job == nil }
+    b.model.start(.check, on: b.model.drives[0])         // and a check leaves it alone
+    #expect(b.model.openable(b.model.drives[0]).count == 1)
+    await b.until { b.reader.isRunning }
+    b.reader.finish(HelperReply(outcome: .stopped))
+    await b.until { b.model.job == nil }
 }

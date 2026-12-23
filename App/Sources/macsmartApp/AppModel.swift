@@ -53,12 +53,14 @@ import SwiftUI
 
     private let devices: DeviceSource
     private let reader: DriveReader
-    private let store: ReportStore
+    @Published private(set) var store: ReportStore
+    let preferences: Preferences
 
-    init(devices: DeviceSource, reader: DriveReader, store: ReportStore) {
+    init(devices: DeviceSource, reader: DriveReader, store: ReportStore, preferences: Preferences = Preferences()) {
         self.devices = devices
         self.reader = reader
         self.store = store
+        self.preferences = preferences
         saved = store.all()
         checks = store.checks()
         refresh()
@@ -240,7 +242,7 @@ import SwiftUI
             }
             keep(done, of: drive)
         case .report:
-            let names = await Task.detached { (try? DriveDBLoader.load(.automatic)) ?? .generic(note: nil) }.value
+            let names = await Task.detached { [preferences] in preferences.loadNames() }.value
             guard let done = CompletedRead(reply, names: names) else { return failed("macsmart couldn’t make sense of what the drive sent.") }
             if let why = ReportText.failure(done.report) {
                 guard drive.kind != .drive, !done.report.adapterSilent else { return failed(why) }
@@ -306,6 +308,50 @@ import SwiftUI
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders") { NSWorkspace.shared.open(url) }
     }
 
+    // MARK: Settings
+
+    /// Turns the helper off. The next read asks for it again.
+    func removeHelper() async throws {
+        guard job == nil else { return }
+        try await reader.remove()
+        refresh()
+    }
+
+    func clearHistory(_ dispose: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) throws {
+        guard job == nil else { return }
+        defer { reload() }
+        here = [:]
+        checksHere = [:]
+        try store.clear(dispose)
+    }
+
+    /// nil goes back to the usual place.
+    func moveReports(to folder: URL?) throws {
+        guard job == nil else { return }
+        let new = folder.map(ReportStore.init(directory:)) ?? .standard
+        try store.move(to: new)
+        preferences.reportsFolder = folder
+        store = new
+        here = [:]                                       // they point to the old place
+        reload()
+    }
+
+    /// Checks that are in the folder; one of a device that nothing could find again isn't.
+    var savedChecks: Int { checks.filter { $0.driveKey != nil }.count }
+
+    private func reload() {
+        saved = store.all()
+        checks = store.checks()
+        refresh()
+    }
+
+    // MARK: Volumes
+
+    /// What Finder can show now. A read takes the drive's volumes away for a while.
+    func openable(_ drive: DriveInfo) -> [MountedVolume] { job?.away.contains(drive.id) == true ? [] : drive.mounts }
+
+    func openInFinder(_ volume: MountedVolume) { NSWorkspace.shared.open(URL(fileURLWithPath: volume.path)) }
+
     // MARK: Reports
 
     /// The drive's own estimate, from the last read.
@@ -327,7 +373,7 @@ import SwiftUI
             alert.runModal()
             return
         }
-        let names = (try? DriveDBLoader.load(.automatic)) ?? .generic(note: nil)
+        let names = preferences.loadNames()
         let date = (try? folder.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? Date()
         let report = SavedReport(folder: folder, date: date, driveKey: nil, adapter: folder.lastPathComponent,
                                  report: DriveReport.build(transport: nil, pages: pages, names: names))

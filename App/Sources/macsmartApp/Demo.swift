@@ -2,13 +2,14 @@ import AppCore
 import AppKit
 import MacSmartCore
 import MacSmartDevices
+import SwiftUI
 
 extension AppModel {
     static func forLaunch() -> AppModel {
         #if DEBUG
         if let demo = Demo.fromEnvironment() { return demo.model() }
         #endif
-        return AppModel(devices: USBDevices(), reader: HelperClient(), store: .standard)
+        return AppModel(devices: USBDevices(), reader: HelperClient(), store: Preferences().store)
     }
 }
 
@@ -36,10 +37,12 @@ private extension DriveReport {
 /// sets the window's size first, and MACSMART_FRONT=1 brings it to the front, for a picture of an active window.
 /// Screens: healthy, unread, watch, failing, unknown, reading, testing, approval, privacy, error, empty, readings,
 /// and with a flash drive and two cards: stick, card, reader, checking, checked, damaged.
+/// "settings" is the Settings window, with the usual choices.
 /// "unreadable" is a drive with a healthy report that a check couldn't read all of.
 @MainActor final class Demo: DeviceSource, DriveReader {
     let screen: String
     let fixtures: URL
+    private static var settings: NSWindow?
     private var hasMedia: Bool { ["stick", "card", "reader", "checking", "checked", "damaged"].contains(screen) }
     var state: HelperState { screen == "approval" ? .needsApproval : screen == "unread" ? .notInstalled : .ready }
 
@@ -117,7 +120,7 @@ private extension DriveReport {
             let report = ReadCheckReport(device: .init(kind: .drive, name: drive.title, disk: drive.disk, capacityBytes: drive.capacity), result: r)
             try? store.save(report, date: Date().addingTimeInterval(-7200), driveKey: drive.key)
         }
-        let model = AppModel(devices: self, reader: self, store: store)
+        let model = AppModel(devices: self, reader: self, store: store, preferences: Preferences(defaults: UserDefaults(suiteName: "macsmart-demo")!))
         if let drive = model.drives.first(where: { ["unread", "reading", "approval", "privacy", "error"].contains(screen) == ($0.key?.hasPrefix("B@") == true) }) {
             model.selection = .drive(drive.id)
             if ["reading", "error", "approval", "privacy"].contains(screen) { model.start(.read, on: drive) }
@@ -132,6 +135,16 @@ private extension DriveReport {
             DispatchQueue.main.async { NSApp.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua) }
         }
         if screen == "readings" { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { model.readings = model.selectedReport } }
+        if screen == "settings" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                NSApp.windows.forEach { $0.orderOut(nil) }
+                let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView().environmentObject(model)))
+                window.title = "Settings"
+                window.styleMask = [.titled, .closable]
+                window.makeKeyAndOrderFront(nil)
+                Demo.settings = window
+            }
+        }
         if let path = ProcessInfo.processInfo.environment["MACSMART_PICTURE"] {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Demo.resize() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { Demo.savePicture(to: path); exit(0) }
@@ -151,7 +164,7 @@ private extension DriveReport {
 
     /// The window draws itself, so there is no need for the screen. A sheet is drawn in its place.
     private static func savePicture(to path: String) {
-        guard let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return }
+        guard let window = settings ?? NSApp.windows.first(where: { $0.canBecomeMain }) else { return }
         guard let view = (window.attachedSheet ?? window).contentView?.superview,
               let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: picture)
@@ -186,6 +199,7 @@ private extension DriveReport {
     }
     func watch(_ changed: @escaping @MainActor () -> Void) {}
     func install() async throws {}
+    func remove() async throws {}
     func openApprovalSettings() {}
     func stop() {}
     func run(_ request: HelperRequest, progress: @escaping @MainActor (String) -> Void) async -> HelperReply {

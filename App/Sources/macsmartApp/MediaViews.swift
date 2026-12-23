@@ -80,12 +80,27 @@ struct DamageHeadline: View {
 }
 
 struct FinderButton: View {
+    @EnvironmentObject private var model: AppModel
     let drive: DriveInfo?
 
     var body: some View {
-        if let volume = drive?.mounts.first {
-            Button("Open \(volume.name) in Finder") { NSWorkspace.shared.open(URL(fileURLWithPath: volume.path)) }
+        if let drive, let volume = model.openable(drive).first {
+            Button("Open \(volume.name) in Finder") { model.openInFinder(volume) }
                 .buttonStyle(ActionButton())
+        }
+    }
+}
+
+/// The same for menus and the toolbar: one item per volume.
+struct FinderItems: View {
+    @ObservedObject var model: AppModel
+    let drive: DriveInfo
+    /// All but the first one.
+    var others = false
+
+    var body: some View {
+        ForEach(Array(model.openable(drive).dropFirst(others ? 1 : 0)), id: \.path) { volume in
+            Button("Open \(volume.name) in Finder") { model.openInFinder(volume) }
         }
     }
 }

@@ -1,0 +1,153 @@
+import AppCore
+import MacSmartDevices
+import SwiftUI
+
+/// One page: there isn't enough for tabs.
+struct SettingsView: View {
+    @EnvironmentObject private var model: AppModel
+    @State private var problem: String?
+    @State private var confirmingClear = false
+    @State private var turningOff = false
+    @State private var choice = Names.automatic
+    @State private var names: (text: String, isProblem: Bool) = ("", false)
+
+    private enum Names: Hashable { case automatic, file, off }
+
+    var body: some View {
+        Form {
+            SwiftUI.Section("Saved reports") {
+                LabeledContent("Kept in") {
+                    VStack(alignment: .trailing, spacing: 6) {
+                        Text((model.store.directory.path as NSString).abbreviatingWithTildeInPath)
+                            .textSelection(.enabled).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+                        HStack {
+                            if model.preferences.reportsFolder != nil { Button("Use Default") { attempt { try model.moveReports(to: nil) } } }
+                            Button("Choose…") { chooseFolder() }
+                        }
+                        .disabled(model.job != nil)
+                    }
+                }
+                LabeledContent("History") {
+                    HStack {
+                        Text(history).foregroundStyle(Theme.secondary)
+                        Button("Show in Finder") { NSWorkspace.shared.open(model.store.directory) }.disabled(!folderExists)
+                        Button("Clear…") { confirmingClear = true }.disabled(isEmpty || model.job != nil)
+                    }
+                }
+                if model.preferences.reportsFolder != nil && !folderExists {
+                    Text("This folder isn’t there now. If it’s on another drive, connect it and open macsmart again. Until then, new reports can’t be saved.")
+                        .font(.system(size: 12)).foregroundStyle(Theme.failing).fixedSize(horizontal: false, vertical: true)
+                }
+                note("Reports hold serial numbers. macsmart doesn’t send them anywhere, but a folder that is shared or synced does.")
+            }
+            SwiftUI.Section("Attribute names") {
+                Picker("Take them from", selection: $choice) {
+                    Text("smartmontools, if installed").tag(Names.automatic)
+                    Text("A drivedb.h file of your own").tag(Names.file)
+                    Text("Generic names only").tag(Names.off)
+                }
+                if choice == .file {
+                    LabeledContent("File") { Button("Choose…") { chooseDatabase() } }
+                }
+                Text(names.text).font(.system(size: 12)).foregroundStyle(names.isProblem ? Theme.failing : Theme.secondary)
+                    .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                note("The next read uses this. The verdict doesn’t depend on it, apart from a few SSDs that reuse a number.")
+            }
+            SwiftUI.Section("Helper") {
+                LabeledContent("Reads drives as root, when you ask") {
+                    HStack {
+                        Text(helperState).foregroundStyle(Theme.secondary)
+                        switch model.helper {
+                        case .ready: Button("Turn Off") { turnOff() }.disabled(model.job != nil || turningOff)
+                        case .needsApproval: Button("Open System Settings") { model.openApprovalSettings() }
+                        case .notInstalled: EmptyView()
+                        }
+                    }
+                }
+                note(model.helper == .ready ? "Turn it off before you delete macsmart." : "macsmart sets it up when you next read or check something.")
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 560)
+        .fixedSize(horizontal: false, vertical: true)
+        .onAppear(perform: load)
+        .onChange(of: choice) { new in choose(new) }
+        .confirmationDialog("Clear the history?", isPresented: $confirmingClear) {
+            Button("Move to Trash", role: .destructive) { attempt { try model.clearHistory() } }
+        } message: {
+            Text("\(history) will go to the Trash. macsmart won’t know these drives any more until it reads them again.")
+        }
+        .alert("That didn’t work", isPresented: Binding(get: { problem != nil }, set: { if !$0 { problem = nil } })) {} message: { Text(problem ?? "") }
+    }
+
+    private func note(_ s: String) -> some View {
+        Text(s).font(.system(size: 12)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var isEmpty: Bool { model.saved.isEmpty && model.savedChecks == 0 }
+    private var folderExists: Bool { FileManager.default.fileExists(atPath: model.store.directory.path) }
+    private var history: String {
+        let r = model.saved.count, c = model.savedChecks
+        if isEmpty { return "Nothing yet" }
+        return [r > 0 ? "\(r) report\(r == 1 ? "" : "s")" : nil, c > 0 ? "\(c) check\(c == 1 ? "" : "s")" : nil].compactMap { $0 }.joined(separator: " and ")
+    }
+    private var helperState: String {
+        switch model.helper {
+        case .ready: "On"
+        case .needsApproval: "Waiting for your approval"
+        case .notInstalled: "Off"
+        }
+    }
+
+    private func attempt(_ what: () throws -> Void) {
+        do { try what() } catch { problem = error.localizedDescription }
+    }
+
+    private func turnOff() {
+        turningOff = true
+        Task {
+            do { try await model.removeHelper() } catch { problem = error.localizedDescription }
+            turningOff = false
+        }
+    }
+
+    private func chooseFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.message = "macsmart makes a folder of its own in the one you choose, and moves your reports there."
+        panel.prompt = "Move Here"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        attempt { try model.moveReports(to: Preferences.folder(in: url)) }
+    }
+
+    // MARK: The database
+
+    private func load() {
+        switch model.preferences.names {
+        case .automatic: choice = .automatic
+        case .file: choice = .file
+        case .off: choice = .off
+        }
+        names = model.preferences.describeNames()
+    }
+
+    private func choose(_ new: Names) {
+        switch new {
+        case .automatic: model.preferences.names = .automatic
+        case .off: model.preferences.names = .off
+        case .file:
+            if case .file = model.preferences.names { break }
+            return chooseDatabase()
+        }
+        names = model.preferences.describeNames()
+    }
+
+    private func chooseDatabase() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a drivedb.h file, in smartmontools’ format."
+        if panel.runModal() == .OK, let url = panel.url { model.preferences.names = .file(url.path) }
+        load()                                           // back to what it was, if nothing was chosen
+    }
+}

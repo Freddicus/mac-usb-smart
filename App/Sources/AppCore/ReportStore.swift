@@ -153,11 +153,49 @@ public struct ReportStore: Sendable {
 
     /// Newest first. Anything unreadable is skipped.
     public func checks() -> [SavedCheck] {
+        checkFiles().map { SavedCheck(date: $0.check.date, driveKey: $0.check.driveKey, report: $0.check.report) }.sorted { $0.date > $1.date }
+    }
+
+    private func checkFiles() -> [(file: URL, check: CheckFile)] {
         let files = (try? FileManager.default.contentsOfDirectory(at: checkFolder, includingPropertiesForKeys: nil)) ?? []
-        return files.compactMap { file -> SavedCheck? in
+        return files.compactMap { file in
             guard let d = try? Data(contentsOf: file), let c = try? JSONDecoder().decode(CheckFile.self, from: d) else { return nil }
-            return SavedCheck(date: c.date, driveKey: c.driveKey, report: c.report)
-        }.sorted { $0.date > $1.date }
+            return (file, c)
+        }
+    }
+
+    // MARK: All of them at once. The user picks the folder, so only what is surely ours may be touched.
+
+    /// `dispose` gets each report's folder and each check's file, and puts it in the Trash, say.
+    public func clear(_ dispose: (URL) throws -> Void) throws {
+        for r in all() { try dispose(r.folder) }
+        for c in checkFiles() { try dispose(c.file) }
+    }
+
+    /// Copies everything first and only then removes it here, so if something goes wrong it's all still in one place.
+    public func move(to other: ReportStore) throws {
+        let fm = FileManager.default
+        guard other.directory.standardizedFileURL != directory.standardizedFileURL else { return }
+        let mode: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+        let items = all().map { ($0.folder, other.directory) } + checkFiles().map { ($0.file, other.checkFolder) }
+        try fm.createDirectory(at: other.directory, withIntermediateDirectories: true, attributes: mode)
+        try fm.createDirectory(at: other.checkFolder, withIntermediateDirectories: true, attributes: mode)
+        var made: [URL] = []
+        do {
+            for (item, folder) in items {
+                // Under a hidden name until it's complete: a half-made copy must not pass for the report. If
+                // its name is taken all the same, this fails, and the original stays.
+                let draft = folder.appendingPathComponent("." + UUID().uuidString), copy = folder.appendingPathComponent(item.lastPathComponent)
+                defer { try? fm.removeItem(at: draft) }
+                try fm.copyItem(at: item, to: draft)
+                try fm.moveItem(at: draft, to: copy)
+                made.append(copy)
+            }
+        } catch {
+            for copy in made { try? fm.removeItem(at: copy) }
+            throw error
+        }
+        for (item, _) in items { try? fm.removeItem(at: item) }
     }
 
     public func latest(driveKey: String) -> SavedReport? { all().first { $0.driveKey == driveKey } }

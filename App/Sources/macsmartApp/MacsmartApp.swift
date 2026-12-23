@@ -47,6 +47,7 @@ struct MacsmartApp: App {
             }
             CommandMenu("Drive") { DriveCommands(model: model) }
         }
+        Settings { SettingsView().environmentObject(model) }        // macOS puts it in the app menu, with Command-comma
     }
 }
 
@@ -58,12 +59,19 @@ struct DriveCommands: View {
         let drive = model.job == nil ? model.selectedDrive : nil
         Button("Read") { drive.map { model.start(.read, on: $0) } }
             .keyboardShortcut("r").disabled(!model.offersRead(drive))
-        Button("Check That All of It Can Be Read") { drive.map { model.start(.check, on: $0) } }.disabled(drive == nil)
+        Button("Check That All of It Can Be Read") { drive.map { model.start(.check, on: $0) } }
+            .keyboardShortcut("k").disabled(drive == nil)
         Button("Run Short Test") { drive.map { model.start(.shortTest, on: $0) } }.disabled(drive?.kind != .drive)
         Button("Run Extended Test…") { model.confirmingExtendedTest = true }.disabled(drive?.kind != .drive)
         Divider()
         Button("Stop") { model.stop() }.keyboardShortcut(".").disabled(model.job == nil || model.job?.stopping == true)
         Divider()
+        if let drive = model.selectedDrive, let first = model.openable(drive).first {
+            Button("Open \(first.name) in Finder") { model.openInFinder(first) }.keyboardShortcut("r", modifiers: [.command, .shift])
+            FinderItems(model: model, drive: drive, others: true)
+        } else {
+            Button("Open in Finder") {}.disabled(true)
+        }
         Button("Show All Readings") { model.readings = model.selectedReport }.keyboardShortcut("i").disabled(model.readingCount == 0)
         Button("Copy Report Without Serial Number") { model.copyReport() }
             .keyboardShortcut("c", modifiers: [.command, .shift]).disabled(model.selectedReport == nil)
@@ -105,6 +113,15 @@ struct MainWindow: View {
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .primaryAction) {
+            if let drive = model.selectedDrive {
+                let volumes = model.openable(drive)
+                if volumes.count == 1 {
+                    Button { model.openInFinder(volumes[0]) } label: { Label("Open in Finder", systemImage: "folder").labelStyle(.titleAndIcon) }
+                        .help("Open \(volumes[0].name) in Finder")
+                } else if volumes.count > 1 {
+                    Menu { FinderItems(model: model, drive: drive) } label: { Label("Open in Finder", systemImage: "folder").labelStyle(.titleAndIcon) }
+                }
+            }
             if let drive = model.selectedDrive, model.selectedReport != nil {
                 Button { model.start(.read, on: drive) } label: { Label("Read Again", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon) }
                     .help(drive.volumeList.map { "Unmounts \($0) for a few seconds" } ?? "Read this drive’s health data again")

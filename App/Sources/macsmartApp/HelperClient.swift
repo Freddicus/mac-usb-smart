@@ -12,6 +12,7 @@ enum HelperState: Equatable { case ready, needsApproval, notInstalled }
     var state: HelperState { get }
     /// Installs the helper, or updates it after the app was updated. macOS may then ask the user to approve it.
     func install() async throws
+    func remove() async throws
     func openApprovalSettings()
     func run(_ request: HelperRequest, progress: @escaping @MainActor (String) -> Void) async -> HelperReply
     func stop()

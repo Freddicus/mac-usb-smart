@@ -40,7 +40,9 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **The helper starts the command in the caller's login session** (`launchctl asuser`). A system daemon belongs to no session, so macOS can't ask the user about removable volumes and just denies it. With it, macOS shows its usual prompt, once (verified 2026-12-23 on macOS 27.2). Another developer reports that Full Disk Access doesn't help a daemon (Apple Developer Forums thread 857720).
 - **The helper updates by build number.** `CFBundleVersion` differs in every build, and the app registers the helper again when the running one has another number.
 - **Progress comes from the command's messages on stderr** (`JobProgress`). When you reword one in `Sources/macsmart`, update `JobProgress` and its test.
-- **Saved reports hold serial numbers.** They stay in Application Support with mode 700. "Copy Report" leaves the serial out.
+- **The user can put the reports in any folder,** so clearing and moving only touch what `ReportStore` recognizes as its own, and clearing uses the Trash. macsmart always makes a folder of its own inside the chosen one.
+- **Settings are the app's only** (`Preferences`). The command runs under `sudo`, where it would find root's. A setting that matters to both needs a flag in the command.
+- **Saved reports hold serial numbers.** They stay in Application Support with mode 700, unless the user chose another folder. "Copy Report" leaves the serial out.
 - **A read check goes by disk number** (`HelperRequest(checkDisk:)`), because a card in the Mac's own slot has no USB location. Numbers get reused, so the app compares the report's disk and size with what the user clicked.
 - **A check takes nothing offline,** so its job has no `away` drives. A drive that disappears during one was pulled out.
 - **The README's pictures** (`App/Screenshots`) come from the demo mode, never from a real drive.

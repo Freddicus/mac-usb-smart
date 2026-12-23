@@ -115,9 +115,11 @@ The app lists every drive in a USB adapter, every flash drive and every memory c
 
 - **It needs your permission twice, the first time.** Reading a drive needs root, so the app comes with a small helper, and macOS asks you to turn it on in System Settings, under Login Items & Extensions. macOS then asks whether macsmart may use files on a removable volume, because that is what it takes a drive in a USB adapter for.
 - **The helper has no drive code of its own.** It runs the same `macsmart` command that ships in the app, for exactly four things: a read, a short self-test, an extended one, and a read check. It only listens to this app, which macOS checks by its signature, and it quits when it has nothing to do.
-- **It keeps your reports,** in `~/Library/Application Support/macsmart/Reports`, so it knows a drive again when you plug it back in, in any adapter. (A drive without partitions or a mounted volume has to be read again first.) Each one is a folder that `macsmart show` can read too. They stay on your Mac.
-- **Attribute names** come from smartmontools here too, if you have it: `brew install smartmontools`.
-- **To remove it,** use `brew uninstall --cask macsmart-app`, which also turns the helper off. Without Homebrew, run `/Applications/macsmart.app/Contents/MacOS/macsmartApp --remove-helper` before you throw the app away.
+- **It keeps your reports,** in `~/Library/Application Support/macsmart/Reports` unless you choose another folder in Settings, so it knows a drive again when you plug it back in, in any adapter. (A drive without partitions or a mounted volume has to be read again first.) Each one is a folder that `macsmart show` can read too. macsmart doesn't send them anywhere. Settings (Command-comma) can also clear them, which moves them to the Trash.
+- **Attribute names** come from smartmontools here too, if you have it: `brew install smartmontools`. In Settings you can choose another `drivedb.h`, or generic names only.
+- **Drives with a mounted volume** can be opened in Finder from the toolbar, the Drive menu, or by right-clicking them in the sidebar.
+- **The command has no settings.** Under `sudo` it would find root's instead of yours. Its flags do the same: `--drivedb`, `--no-drivedb` and `--dump`.
+- **To remove it,** use `brew uninstall --cask macsmart-app`, which also turns the helper off. Without Homebrew, turn the helper off in Settings, or run `/Applications/macsmart.app/Contents/MacOS/macsmartApp --remove-helper` before you throw the app away.
 
 ## Why a Mac needs this
 
