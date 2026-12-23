@@ -50,7 +50,7 @@ private extension DriveReport {
     let screen: String
     let fixtures: URL
     private static var settings: NSWindow?
-    private var hasMedia: Bool { ["stick", "card", "reader", "checking", "checked", "damaged"].contains(screen) }
+    private var hasMedia: Bool { ["stick", "card", "reader", "checking", "checkingcard", "checked", "damaged"].contains(screen) }
     var state: HelperState { screen == "approval" ? .needsApproval : screen == "unread" ? .notInstalled : .ready }
 
     static func fromEnvironment() -> Demo? {
@@ -136,10 +136,10 @@ private extension DriveReport {
             if ["reading", "error", "approval", "privacy"].contains(screen) { model.start(.read, on: drive) }
             if screen == "testing" { model.start(.extendedTest, on: drive) }
         }
-        let kind: DeviceKind = screen == "card" ? .builtInCard : screen == "reader" ? .card : .flashDrive
+        let kind: DeviceKind = screen == "card" || screen == "checkingcard" ? .builtInCard : screen == "reader" ? .card : .flashDrive
         if hasMedia, let drive = model.drives.first(where: { $0.kind == kind }) {
             model.selection = .drive(drive.id)
-            if screen == "checking" { model.start(.check, on: drive) }
+            if screen.hasPrefix("checking") { model.start(.check, on: drive) }
         }
         if let look = ProcessInfo.processInfo.environment["MACSMART_LOOK"] {
             DispatchQueue.main.async { NSApp.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua) }

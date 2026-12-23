@@ -16,7 +16,7 @@ struct MediaView: View {
                  text: text?.explanation ?? "There’s no standard way to ask one how it’s doing. macsmart can read all of it once instead, and tell you if any part can’t be read.")
         if check?.report.outcome == .errors { FinderButton(drive: drive) }
         if let trouble = model.troubles[drive.id] { TroubleNote(trouble: trouble) }
-        MediaRow(drive: drive) { FactGrid(facts: drive.facts) }
+        MediaRow(drive: drive) { FactGrid(facts: drive.facts()) }
         CheckSection(drive: drive)
         Section(title: "Keep a copy") {
             Paragraph("\(plural) often fail all at once, without any sign beforehand. Don’t let one hold the only copy of something that matters.")
@@ -133,6 +133,7 @@ struct CheckJobView: View {
                 Paragraph("macsmart keeps the Mac from falling asleep until it’s done. Leave it plugged in, and a laptop’s lid open. Stopping does no harm.")
             }
         }
+        KnownFacts(drive: job.drive)
     }
 
     private var percent: Int { if case .checking(let p) = job.progress.step { p } else { 0 } }
@@ -145,6 +146,18 @@ struct CheckJobView: View {
         return [.init(label: "Running for", value: ReadCheckReport.duration(elapsed.rounded(.down))),
                 .init(label: "Time left", value: left.map { "About \($0)" } ?? "Working it out"),
                 .init(label: "Unreadable areas", value: areas == 0 ? "None so far" : "\(areas)")]
+    }
+}
+
+/// Under the progress of a job, so that it doesn't hide what is known.
+struct KnownFacts: View {
+    @EnvironmentObject private var model: AppModel
+    let drive: DriveInfo
+
+    var body: some View {
+        if let known = model.known(drive) {
+            Section(title: known.title) { FactGrid(facts: known.facts, columns: 3).frame(maxWidth: 780, alignment: .leading).padding(.top, 6) }
+        }
     }
 }
 
@@ -274,7 +287,7 @@ extension DriveInfo {
     var shortName: String { kind == .drive ? "Drive" : kind == .flashDrive ? "Flash Drive" : "Card" }
 
     /// What macOS knows about it without reading it.
-    var facts: [ReportText.Fact] {
+    func facts(withErrors: Bool = true) -> [ReportText.Fact] {
         var f: [ReportText.Fact] = []
         if let c = card {
             if let made = c.made { f.append(.init(label: "Made", value: DriveInfo.month(made))) }
@@ -283,7 +296,7 @@ extension DriveInfo {
             if let p = c.product { f.append(.init(label: "Product", value: p, note: c.makerID.map { String(format: "Maker code 0x%02X", $0) })) }
         } else {
             if linkSpeed > 0 { f.append(.init(label: "Connection", value: DriveInfo.speed(linkSpeed))) }
-            if let errors { f.append(.init(label: "Errors macOS has seen", value: errors == 0 ? "None" : "\(errors)", note: "Since it was plugged in")) }
+            if withErrors, let errors { f.append(.init(label: "Errors macOS has seen", value: errors == 0 ? "None" : "\(errors)", note: "Since it was plugged in")) }
             if kind == .card { f.append(.init(label: "Maker and age", value: "Unknown", note: "The reader doesn’t pass them on. A Mac’s own SD slot does.")) }
         }
         return f

@@ -299,6 +299,7 @@ struct JobView: View {
                 Paragraph("macsmart keeps the Mac from falling asleep until the test ends. Leave the adapter plugged in, and a laptop’s lid open. Quitting macsmart stops the test without harming the drive.")
             }
         }
+        KnownFacts(drive: job.drive)
     }
 
     private var isTest: Bool { job.progress.operation != .read }

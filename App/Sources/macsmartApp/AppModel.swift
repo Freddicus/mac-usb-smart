@@ -132,6 +132,16 @@ import SwiftUI
         return CheckText(report)
     }
 
+    /// What to keep on screen about a drive while something runs on it.
+    func known(_ drive: DriveInfo) -> (title: String, facts: [ReportText.Fact])? {
+        if let r = latest(drive) {
+            return ("From the last read, \(r.date.formatted(.relative(presentation: .named)))", ReportText(r.report).facts)
+        }
+        // macOS's error count is from before the job, and could contradict what a check finds.
+        let facts = drive.facts(withErrors: false)
+        return facts.isEmpty ? nil : ("About this \(drive.kind.noun)", facts)
+    }
+
     /// Whether the Drive menu offers a read. For a flash drive only its page does, which says what it takes.
     func offersRead(_ drive: DriveInfo?) -> Bool { drive?.kind == .drive }
 

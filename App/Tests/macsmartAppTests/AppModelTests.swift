@@ -879,3 +879,24 @@ private func checked(disk: String = "disk4", size: UInt64 = 9, _ change: (inout 
     b.model.show(n.told[0].subject)
     #expect(b.model.selection == .drive(2))
 }
+
+@MainActor @Test func whatIsKnownStaysOnScreenDuringAJob() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: "K")
+    func stick(_ location: Int, speed: UInt64) -> AdapterInfo {
+        AdapterInfo(product: "Stick", vendorID: 1, productID: 2, serial: "", locationID: location,
+                    disks: [DiskInfo(bsdName: "disk2\(location)", content: "", isWhole: true, isVirtual: false, sizeBytes: 9, errors: 0)],
+                    kind: .flashDrive, linkSpeed: speed)
+    }
+    b.devices.adapters += [stick(2, speed: 5_000_000_000), stick(3, speed: 0)]
+    b.model.refresh()
+    let drive = b.model.drives.first { $0.location == 1 }!, fast = b.model.drives.first { $0.location == 2 }!, unknown = b.model.drives.first { $0.location == 3 }!
+    #expect(b.model.known(fast)?.title == "About this flash drive")
+    // The count is from before the check, and would contradict what it finds.
+    #expect(b.model.known(fast)?.facts.map(\.label) == ["Connection"])
+    #expect(fast.facts().count == 2)
+    #expect(b.model.known(unknown) == nil)
+    await b.read(1, Bench.goodReply())
+    #expect(b.model.known(drive)?.title.hasPrefix("From the last read, ") == true)
+    #expect(b.model.known(drive)?.facts == b.model.latest(drive).map { ReportText($0.report).facts })
+}
