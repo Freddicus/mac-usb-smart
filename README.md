@@ -346,6 +346,7 @@ flowchart LR
 | 2026-12-22 | Both Insignia adapters, as an AppleRAID span | Transcend SSD220S 480 GB, with the other held | UAS, USB 3 streams | `selftest` ran the short test to the end and it passed, with progress in steps of 10%. In a second run, Ctrl-C at 50% stopped it. Both times the set came back online and remounted with no replug. |
 | 2026-12-22 | Both Insignia adapters, as an AppleRAID span | Crucial m4 256 GB, with the other held | UAS, USB 3 streams | `selftest --extended` ran to the end and it passed. The set came back online and remounted with no replug. |
 | 2026-12-23 | Both Insignia adapters, as an AppleRAID span | Each drive in turn, with the other held | UAS, USB 3 streams | Read through the Mac app and its helper, after macOS asked for access to removable volumes. The Transcend also passed a short self-test started from the app, and another self-test was stopped with the Stop button. The set came back online and remounted each time, with no replug. |
+| 2026-12-23 | Samsung Flash Drive FIT `090c:1000` | (flash drive, 64.2 GB) | none; read through macOS | `check` read all of it in 4 min 59 s, 215 MB/s on average, with no errors, and its volume stayed mounted. Started from the Mac app, a check ran and was stopped with the Stop button. |
 | 2026-12-21 | Realtek card reader `0bda:0306` | (no SATA) | Bulk-Only | TEST UNIT READY and INQUIRY work |
 | 2026-12-21 | Insignia, as above | Crucial m4 | Bulk-Only | No answers; the adapter needs UAS once macOS has used it |
 
