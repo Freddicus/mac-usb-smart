@@ -266,6 +266,8 @@ flowchart TB
 
 ## Hardware results
 
+**Tried it on something else?** Please [tell us how it went](https://github.com/Freddicus/mac-usb-smart/issues/new?template=hardware-report.yml), good or bad. Results from other people link to their report; we haven't checked those ourselves.
+
 | Date | Adapter | Drive | Transport | Result |
 |---|---|---|---|---|
 | 2026-12-22 | Insignia NS-PACS2B25(-C) `6655:a578` | Crucial m4 256 GB | UAS, USB 3 streams | Everything read; matches `smartctl` on Linux |

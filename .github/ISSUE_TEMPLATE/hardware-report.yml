@@ -1,0 +1,106 @@
+name: Hardware report
+description: You tried macsmart on a Mac, adapter or drive. Tell us how it went, good or bad.
+title: "Hardware: <adapter> + <drive>"
+labels: ["hardware report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying it. Reports that say "it worked" are as useful as ones that say it didn't.
+
+        **This page is public.** Leave out serial numbers: `macsmart list`, `--details`, `--json` and `--dump` all show them. The plain `read` report doesn't, except for the adapter serials it prints when the drive is in an AppleRAID set.
+  - type: dropdown
+    id: result
+    attributes:
+      label: How did it go?
+      options:
+        - It worked
+        - It worked, with problems
+        - It didn't work
+    validations:
+      required: true
+  - type: input
+    id: mac
+    attributes:
+      label: Mac
+      description: From Apple menu > About This Mac.
+      placeholder: MacBook Pro (15-inch, 2018), Intel
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: "15.7"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: macsmart version
+      description: From `macsmart --version`. If you built it yourself, say so.
+      placeholder: macsmart 1.1.0
+    validations:
+      required: true
+  - type: input
+    id: adapter
+    attributes:
+      label: USB adapter, dock or enclosure
+      description: The name, and the USB ID from `macsmart list` (it looks like `152d:0578`).
+      placeholder: Insignia NS-PACS2B25, 6655:a578
+    validations:
+      required: true
+  - type: input
+    id: drive
+    attributes:
+      label: Drive
+      description: Model and size. Say whether it's an SSD or a spinning drive.
+      placeholder: Crucial m4 256 GB SSD
+    validations:
+      required: true
+  - type: checkboxes
+    id: tried
+    attributes:
+      label: What did you try?
+      options:
+        - label: "`macsmart list`"
+        - label: "`sudo macsmart read`"
+        - label: "`sudo macsmart selftest` (short)"
+        - label: "`sudo macsmart selftest --extended`"
+        - label: Ctrl-C during a self-test
+        - label: Plugged in through a USB 2 port or hub
+        - label: The drive is part of an AppleRAID set
+  - type: dropdown
+    id: volumes
+    attributes:
+      label: Did the drive's volumes come back by themselves?
+      options:
+        - "Yes"
+        - No, I had to unplug it and plug it back in
+        - No, not even after that
+        - It had no volumes that macOS can mount
+        - I didn't get that far
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: What macsmart printed
+      description: The whole output, including any error. Remove serial numbers.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Anything else?
+      description: What you expected, what looked wrong, or how it compares with smartctl on Linux or CrystalDiskInfo on Windows.
+  - type: checkboxes
+    id: pinky-swear
+    attributes:
+      label: Pinky swear
+      options:
+        - label: I ran this myself, and what I wrote is accurate as far as I know.
+          required: true
+        - label: I removed the serial numbers.
+          required: true
