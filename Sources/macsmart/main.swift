@@ -167,9 +167,9 @@ func cmdList() {
             print("\(a.name), in the Mac's SD card slot")
         } else {
             let dupes = devices.filter { $0.kind != .builtInCard && $0.serial == a.serial }.count > 1
-            print(String(format: "%@  %04x:%04x  serial %@  location 0x%08x%@", a.product, a.vendorID, a.productID,
-                         a.serial.isEmpty ? "(none)" : a.serial, a.locationID,
-                         dupes || a.serial.isEmpty ? "  (use --location)" : ""))
+            print(String(format: "%@  %04x:%04x  serial %@  location 0x%08x%@", a.product.trimmingCharacters(in: .whitespaces), a.vendorID, a.productID,
+                         a.serial.isEmpty ? "(none)" : a.shortSerial, a.locationID,
+                         dupes || a.serial.isEmpty || a.shortSerial != a.serial ? "  (use --location)" : ""))
         }
         for d in a.disks where d.isWhole {
             var notes: [String] = []

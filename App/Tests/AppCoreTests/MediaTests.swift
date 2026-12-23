@@ -137,3 +137,15 @@ private func check(_ change: (inout ReadCheck.Result) -> Void = { _ in }) -> Rea
     // A card's own key counts only whole: its product name can hold anything.
     #expect(!DriveList.sameDevice("SD-3-X+Y-1@9", "SD-3-X+Y-2@9"))
 }
+
+@Test func aMakerThatIsNoNameIsLeftOut() {
+    func stick(_ vendor: String, _ product: String, serial: String = "S") -> AdapterInfo {
+        AdapterInfo(product: product, vendorID: 1, productID: 2, serial: serial, locationID: 1, disks: [], kind: .flashDrive, vendor: vendor)
+    }
+    #expect(stick(" USB", " SanDisk 3.2Gen1").name == "SanDisk 3.2Gen1")
+    #expect(stick("Generic", "Flash Disk").name == "Flash Disk")
+    #expect(stick("Samsung", "Flash Drive FIT").name == "Samsung Flash Drive FIT")
+    // Some sticks have a serial number that fills two lines.
+    #expect(stick("", "A", serial: String(repeating: "0123456789", count: 12)).shortSerial == "0123456789012345…")
+    #expect(stick("", "A", serial: "0123456789012345").shortSerial == "0123456789012345")
+}

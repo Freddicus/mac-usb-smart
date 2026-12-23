@@ -86,11 +86,16 @@ public struct AdapterInfo: Equatable, Sendable {
         return bsdName == first.bsdName || bsdName.hasPrefix(first.bsdName + "s")
     }
 
+    /// For showing. Some flash drives have 120 characters of it; those are easier to name by disk or location.
+    public var shortSerial: String { serial.count > 40 ? serial.prefix(16) + "…" : serial }
+
     /// "Samsung Flash Drive FIT", "SanDisk SDXC card". Some makers put their name in both fields.
     public var name: String {
         if let card { return card.name }
         let p = product.trimmingCharacters(in: .whitespaces), v = vendor.trimmingCharacters(in: .whitespaces)
-        return kind != .flashDrive || v.isEmpty || p.lowercased().hasPrefix(v.lowercased()) ? p : v + " " + p
+        // What some put there instead of a name.
+        let isNoName = ["", "usb", "generic", "general", "vendor"].contains(v.lowercased())
+        return kind != .flashDrive || isNoName || p.lowercased().hasPrefix(v.lowercased()) ? p : v + " " + p
     }
 }
 
