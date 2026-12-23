@@ -79,11 +79,20 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **Jobs check out with plain git,** because `actions/checkout` can't fetch from a SHA-256 repository.
 - **GitHub's macOS runners are scarce.** A job can wait 15 minutes or more, then end as "cancelled" without running a step ("not acquired by Runner"). That isn't a test failure; use `gh run rerun RUN_ID --failed`.
 
+### CI's compiler on this Mac
+
+- **CI compiles with Xcode 16.4 (Swift 6.1.2) on macOS 15,** named in `ci.yml`. It is older than the maintainer's Swift and rejects some code that builds fine locally, mostly long expressions ("unable to type-check this expression in reasonable time"). Split those into small typed steps.
+- **Before pushing, run `swift Scripts/release.swift --ci-check`.** It builds and tests the checkout with that compiler in about a minute, and lists lines that are slow to compile. Every release and dry run does it too.
+- **It needs two things in `~/Library/Developer/macsmart-ci`** (about 6 GB; `MACSMART_CI_SWIFT` overrides the folder). Neither is installed system-wide:
+  - `swift-6.1.2.xctoolchain`: the `Payload` folder of `swift-6.1.2-RELEASE-osx.pkg` from swift.org, unpacked with `pkgutil --expand-full`.
+  - `MacOSX15.5.sdk`: from the Command Line Tools for Xcode 16.4. An older compiler can't read a newer SDK.
+- **In tests, compare an optional `UInt64` with `UInt64(5)`, not a bare `5`,** inside `#expect`. swift.org's 6.1.2 crashes on the bare number (signal 6); Xcode's doesn't.
+
 ## Releasing
 
 - **Versions follow semver.** The public interface is the CLI flags, the exit codes and the JSON layout (`schemaVersion`). Breaking any of them means a major bump.
 - **`swift Scripts/release.swift X.Y.Z --dry-run`** runs everything except tagging, pushing and publishing. Its artifacts go to `.build/release-artifacts/`. Without `--dry-run` it makes the release:
-  - tests, then a universal build (arm64 + x86_64);
+  - tests, here and with CI's Swift version, then a universal build (arm64 + x86_64);
   - signs with the Developer ID that expires last, with a secure timestamp and the hardened runtime;
   - notarizes;
   - commits the version bump, makes a GPG-signed tag, pushes, and publishes the GitHub release.

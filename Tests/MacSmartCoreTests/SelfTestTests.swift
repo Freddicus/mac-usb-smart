@@ -114,7 +114,7 @@ func report(_ log: [UInt8]?, status: UInt8 = 0) -> DriveReport {
     #expect(log.tests.map(\.result) == ["aborted", "failed", "passed"])
     #expect(log.tests[1].detail == "read failure")
     #expect(log.tests[1].percentLeft == 30)
-    #expect(log.tests[1].failingSector == 12345)
+    #expect(log.tests[1].failingSector == UInt64(12345))
     #expect(log.tests[0].failingSector == nil)
     #expect(log.tests.map(\.loggedHours) == [300, 200, 100])
 }
@@ -151,7 +151,7 @@ func report(_ log: [UInt8]?, status: UInt8 = 0) -> DriveReport {
 @Test func readsTheExtendedLog() throws {
     let log = try #require(SelfTestLog(extended: makeExtendedLog([(1, 0x00, 100, 0), (2, 0x70, 200, 0x1_2345_6789)])))
     #expect(log.tests.map(\.type) == ["extended", "short"])
-    #expect(log.tests[0].failingSector == 0x1_2345_6789)                       // beyond 32 bits
+    #expect(log.tests[0].failingSector == UInt64(0x1_2345_6789))                       // beyond 32 bits
     #expect(log.tests.map(\.loggedHours) == [200, 100])
     let wrapped = try #require(SelfTestLog(extended: makeExtendedLog((1...21).map { (1, 0, UInt16($0), 0) })))
     #expect(wrapped.tests.map(\.loggedHours) == Array((3...21).reversed()))
@@ -195,7 +195,7 @@ let transcendFadedLog: [UInt8] = {
     p.selfTestLogExtended = transcendFadedLog
     let r = DriveReport.build(transport: nil, pages: p)
     #expect(r.selfTests?.map(\.result) == ["unknown"])
-    #expect(r.selfTests?.first?.powerOnHours == 8499)
+    #expect(r.selfTests?.first?.powerOnHours == UInt64(8499))
     #expect(r.render(.summary).contains("Last self-test:     at 8,499 hours; the drive kept no type or result\n"))
     #expect(!r.render(.details).contains("off-line, passed"))
     #expect(r.summary.verdict == "healthy" && r.problems.isEmpty)
@@ -265,7 +265,7 @@ let transcendFadedLog: [UInt8] = {
     p.selfTestLog = makeSelfTestLog([(0xFF, 0, 11601, 0)])
     let r = DriveReport.build(transport: nil, pages: p)
     #expect(r.selfTests?.first?.loggedHours == 11601)
-    #expect(r.selfTests?.first?.powerOnHours == 77137)
+    #expect(r.selfTests?.first?.powerOnHours == UInt64(77137))
     #expect(r.render(.summary).contains("vendor-specific, passed at 77,137 hours or earlier"))
 }
 
@@ -356,7 +356,7 @@ let transcendFadedLog: [UInt8] = {
     #expect(m.observe(observed(0xF1), logs: nil, elapsed: 30) == .running(percentLeft: 10))
     let after = logs(makeSelfTestLog([(1, 0, 100, 0), (1, 0x70, 101, 7)]))
     guard case .finished(let t) = m.observe(observed(0x70), logs: after, elapsed: 60) else { Issue.record("not finished"); return }
-    #expect(t.result == "failed" && t.failingSector == 7)
+    #expect(t.result == "failed" && t.failingSector == UInt64(7))
 }
 
 @Test func anOldPassIsNotThisTestsPass() {

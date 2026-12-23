@@ -4,6 +4,8 @@
 //
 //   swift Scripts/release.swift 1.0.0 --dry-run     everything except tag, push and publish
 //   swift Scripts/release.swift 1.0.0               the real thing
+//   swift Scripts/release.swift --ci-check          only build and test with CI's Swift version
+//                                                   (uncommitted changes included)
 //
 // Options:
 //   --identity SHA1          signing identity (default: the valid "Developer ID Application"
@@ -31,11 +33,12 @@ func die(_ s: String) -> Never {
 /// that report on stderr). With `stream`, both go straight to the terminal.
 @discardableResult
 func run(_ args: [String], in directory: String? = nil, stream: Bool = false, allowFailure: Bool = false,
-         withStderr: Bool = false) -> (status: Int32, out: String) {
+         withStderr: Bool = false, environment: [String: String] = [:]) -> (status: Int32, out: String) {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
     p.arguments = args
     if let directory { p.currentDirectoryURL = URL(fileURLWithPath: directory) }
+    if !environment.isEmpty { p.environment = ProcessInfo.processInfo.environment.merging(environment) { $1 } }
     let outPipe = Pipe()
     // stderr goes to a file, not a second pipe, so neither stream can fill up and block the other.
     let errURL = FileManager.default.temporaryDirectory.appendingPathComponent("release-\(UUID().uuidString).err")
@@ -58,6 +61,68 @@ func run(_ args: [String], in directory: String? = nil, stream: Bool = false, al
     return (p.terminationStatus, (withStderr ? out + err : out).trimmingCharacters(in: .whitespacesAndNewlines))
 }
 
+// MARK: - CI's Swift version
+
+/// Build and test with the Swift version that CI uses. It is older than this Mac's and accepts less:
+/// Swift 6.1.2 has rejected code that 6.4.4 compiled without complaint. CI is still the only check on
+/// macOS 15 itself, but it can take hours to get a runner; this takes about a minute.
+func checkWithCISwift() {
+    // The version is written down once, in ci.yml, where CI checks it too.
+    let workflow = (try? String(contentsOfFile: ".github/workflows/ci.yml", encoding: .utf8)) ?? ""
+    guard let line = workflow.split(separator: "\n").first(where: { $0.contains("CI_SWIFT_VERSION: \"") }),
+          let wanted = line.split(separator: "\"").dropFirst().first.map(String.init) else {
+        die("no CI_SWIFT_VERSION in .github/workflows/ci.yml")
+    }
+    let home = ProcessInfo.processInfo.environment["MACSMART_CI_SWIFT"]
+        ?? NSHomeDirectory() + "/Library/Developer/macsmart-ci"
+    let swift = home + "/swift-\(wanted).xctoolchain/usr/bin/swift"
+    let sdk = home + "/MacOSX15.5.sdk"
+    for path in [swift, sdk + "/SDKSettings.json"] where !FileManager.default.fileExists(atPath: path) {
+        die("\(path) is missing. It is needed to check the code with CI's Swift \(wanted); "
+            + "see \"CI's compiler on this Mac\" in CLAUDE.md for how to get it")
+    }
+    let found = run([swift, "--version"], withStderr: true).out
+    guard found.contains("Apple Swift version \(wanted) ") else { die("\(swift) is not Swift \(wanted):\n\(found)") }
+
+    say("Building and testing with CI's Swift \(wanted)")
+    // From scratch every time: an incremental build doesn't repeat the warnings about slow lines.
+    let scratchRoot = ".build/ci-swift"
+    if FileManager.default.fileExists(atPath: scratchRoot) {
+        do { try FileManager.default.removeItem(atPath: scratchRoot) } catch { die("could not clear \(scratchRoot): \(error)") }
+    }
+    let steps: [(name: String, args: [String])] = [
+        ("tests", ["test"]),
+        ("arm64 build", ["build", "-c", "release", "--arch", "arm64"]),
+        ("x86_64 build", ["build", "-c", "release", "--arch", "x86_64"]),
+    ]
+    // A slow line is the early sign of one that a slower Mac gives up on.
+    let warnSlow = ["-Xswiftc", "-Xfrontend", "-Xswiftc", "-warn-long-expression-type-checking=300"]
+    let results = UnsafeMutableBufferPointer<(status: Int32, out: String)>.allocate(capacity: steps.count)
+    results.initialize(repeating: (0, ""))
+    defer { results.deinitialize(); results.deallocate() }
+    DispatchQueue.concurrentPerform(iterations: steps.count) { i in
+        let scratch = scratchRoot + "/" + steps[i].name.replacingOccurrences(of: " ", with: "-")
+        results[i] = run([swift] + steps[i].args + ["--scratch-path", scratch] + warnSlow,
+                         allowFailure: true, withStderr: true, environment: ["SDKROOT": sdk])
+    }
+    var failed: [String] = []
+    for (i, step) in steps.enumerated() {          // (`zip` is the archive, further down)
+        let result = results[i]
+        let lines = result.out.replacingOccurrences(of: "\u{1B}\\[[0-9;]*m", with: "", options: .regularExpression)
+            .split(separator: "\n").map(String.init)
+        if result.status != 0 {
+            failed.append(step.name)
+            let errors = lines.filter { $0.contains("error:") || $0.contains("✘") }
+            let shown = errors.isEmpty ? Array(lines.suffix(20)) : Array(errors.prefix(20))
+            FileHandle.standardError.write(Data((shown.joined(separator: "\n") + "\n").utf8))
+        }
+        let slow = Set(lines.filter { $0.contains("warning: expression took") && $0.contains(".swift:") })
+        for line in slow.sorted() { say("slow to compile (\(step.name)): \(line)") }
+    }
+    if !failed.isEmpty { die("failed with Swift \(wanted): \(failed.joined(separator: ", ")). CI would fail too") }
+    say("Swift \(wanted): the tests pass, and both architectures build")
+}
+
 // MARK: - Arguments
 
 var version: String?
@@ -69,6 +134,10 @@ var argv = CommandLine.arguments.dropFirst().makeIterator()
 while let a = argv.next() {
     switch a {
     case "--dry-run": dryRun = true
+    case "--ci-check":
+        guard CommandLine.arguments.count == 2 else { die("--ci-check takes no other arguments") }
+        checkWithCISwift()
+        exit(0)
     case "--identity":
         guard let v = argv.next() else { die("--identity needs a SHA-1 hash") }
         identity = v
@@ -77,7 +146,8 @@ while let a = argv.next() {
         notaryProfile = v
     case "--skip-notarize": skipNotarize = true
     case "-h", "--help":
-        print("usage: swift Scripts/release.swift VERSION [--dry-run] [--identity SHA1] [--notary-profile NAME] [--skip-notarize]")
+        print("usage: swift Scripts/release.swift --ci-check")
+        print("       swift Scripts/release.swift VERSION [--dry-run] [--identity SHA1] [--notary-profile NAME] [--skip-notarize]")
         exit(0)
     default:
         if a.hasPrefix("-") || version != nil { die("unexpected argument \(a)") }
@@ -193,6 +263,7 @@ if !skipNotarize {
 
 say("Running the tests")
 run(["swift", "test"], stream: true)
+checkWithCISwift()
 
 let versionFile = "Sources/macsmart/Version.swift"
 let versionSource = try! String(contentsOfFile: versionFile, encoding: .utf8)

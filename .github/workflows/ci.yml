@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+# Scripts/release.swift reads CI_SWIFT_VERSION and builds with the same version before a release.
+# To move to another Xcode, change both, and see "CI's compiler on this Mac" in CLAUDE.md.
+env:
+  DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+  CI_SWIFT_VERSION: "6.1.2"
+
 # actions/checkout can't fetch from SHA-256 repositories (it creates a SHA-1 repo first),
 # so each job checks out by hand.
 
@@ -25,6 +31,12 @@ jobs:
           git fetch -q --depth=1 origin "${{ github.sha }}"
           git checkout -q FETCH_HEAD
           git log -1 --format='%H %s'
+
+      - name: Check the Swift version
+        run: |
+          v=$(swift --version 2>&1)
+          echo "$v"
+          grep -qF "Apple Swift version $CI_SWIFT_VERSION " <<< "$v" || { echo "expected Swift $CI_SWIFT_VERSION"; exit 1; }
 
       - name: Make sure smartmontools is absent
         run: |
@@ -76,6 +88,12 @@ jobs:
           git fetch -q --depth=1 origin "${{ github.sha }}"
           git checkout -q FETCH_HEAD
           git log -1 --format='%H %s'
+
+      - name: Check the Swift version
+        run: |
+          v=$(swift --version 2>&1)
+          echo "$v"
+          grep -qF "Apple Swift version $CI_SWIFT_VERSION " <<< "$v" || { echo "expected Swift $CI_SWIFT_VERSION"; exit 1; }
 
       - name: Build for Apple silicon and Intel
         run: swift build -c release --arch arm64 --arch x86_64

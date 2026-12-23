@@ -13,8 +13,8 @@ func pages(_ drive: String) -> RawPages {
     #expect(r.selfAssessment == "passed")
     #expect(r.summary.lifeUsedPercent == 7)                       // max of statistic (4) and attribute 202 (7)
     #expect(r.summary.lifeUsedSources.count == 2)
-    #expect(r.summary.powerOnHours == 78_570)
-    #expect(r.summary.bytesWritten == 33_505_230_221 * 512)
+    #expect(r.summary.powerOnHours == UInt64(78_570))
+    #expect(r.summary.bytesWritten == UInt64(33_505_230_221 * 512))
     #expect(r.summary.temperatureCelsius == nil)                  // the m4 reports 0
     #expect(r.summary.findings.map(\.level) == ["note"])          // 24 program fails
     #expect(r.summary.findings.first?.attributeID == 171)
