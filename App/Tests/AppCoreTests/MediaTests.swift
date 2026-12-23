@@ -89,6 +89,7 @@ private func check(_ change: (inout ReadCheck.Result) -> Void = { _ in }) -> Rea
     #expect(t.headline == "All of it could be read")
     #expect(!(t.headline + t.explanation).lowercased().contains("healthy"))
     #expect(t.facts.map(\.value) == ["200 MB/s", "5 min 20 s", "None"])
+    #expect(t.notes.contains { $0.hasPrefix("A fake that claims more room") })
     let bad = CheckText(check { $0.unreadable = [.init(offset: 0, length: 65_536)]; $0.ending = .tooManyErrors })
     #expect(bad.headline == "Copy your files off it now")
     #expect(bad.explanation.contains("1 area"))

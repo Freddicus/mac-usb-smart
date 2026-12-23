@@ -187,3 +187,18 @@ private func report(_ change: (inout ReadCheck.Result) -> Void = { _ in }, kind:
     #expect(report.outcome == .incomplete)
     #expect(report.render().contains("If nobody unplugged it"))
 }
+
+@Test func aPassSaysThatItDoesNotRuleOutAFake() {
+    func report(_ kind: DeviceKind, _ change: (inout ReadCheck.Result) -> Void = { _ in }) -> ReadCheckReport {
+        var r = ReadCheck.Result()
+        r.bytesRead = 1_000_000
+        change(&r)
+        return ReadCheckReport(device: .init(kind: kind, name: "Example", disk: "disk4", capacityBytes: 1_000_000), result: r)
+    }
+    for kind in [DeviceKind.flashDrive, .card, .builtInCard] {
+        #expect(report(kind).render().contains("[note] A fake that claims more room than it has can pass too."))
+    }
+    #expect(report(.drive).capacityCaveat == nil)
+    #expect(report(.card) { $0.unreadable = [.init(offset: 0, length: 512)] }.capacityCaveat == nil)
+    #expect(report(.card) { $0.ending = .stopped }.capacityCaveat == nil)
+}

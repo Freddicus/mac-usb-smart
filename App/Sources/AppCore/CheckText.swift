@@ -36,6 +36,7 @@ public struct CheckText: Equatable, Sendable {
         if slow > 0 { n.append("Slow spots can be early signs of wear, or just the \(noun) or the Mac being busy.") }
         let again = r.result.retried
         if again > 0 { n.append("\(again) place\(again == 1 ? "" : "s") could only be read at the second try. Check it again to see if that grows.") }
+        if let caveat = r.capacityCaveat { n.append(caveat) }
         notes = n
     }
 }

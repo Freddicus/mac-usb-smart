@@ -99,7 +99,7 @@ Read:               64.2 GB in 6 min 52 s, 156 MB/s on average
 - **It changes nothing.** `check` opens the disk read-only through macOS and sends no USB commands of its own. The volumes stay mounted, and you can keep using them, only slower.
 - **It reports** areas that can't be read, spots that are much slower than the rest, and places that needed a second try. It stops early after 100 unreadable areas, or 10 minutes spent on them, because reading wears out a failing device further.
 - **A pass is no promise.** Flash drives and cards often fail all at once, so keep a copy of anything that matters.
-- **It doesn't detect fake capacity.** That takes writing to the whole device, which macsmart never does.
+- **It doesn't detect fake capacity.** Some cards and sticks claim more room than they have, and their missing part may just read as empty. Finding out takes writing to the whole device, which macsmart never does.
 - **It works on SATA drives too,** for example when an adapter won't pass on health data.
 - **A card in the Mac's own SD slot** also shows its maker, age, speed class and lock switch in `list`. A USB card reader doesn't pass those on.
 - **How it tells them apart:** a device that says its medium is removable is a flash drive, or a card if the device is a reader. If macsmart gets it wrong, `--anyway` still reads the health data.

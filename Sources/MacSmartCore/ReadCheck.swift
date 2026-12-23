@@ -177,6 +177,12 @@ public struct ReadCheckReport: Codable, Equatable, Sendable {
         }
     }
 
+    /// Only writing to all of it would tell, and macsmart never writes.
+    public var capacityCaveat: String? {
+        guard outcome == .passed, device.kind != .drive else { return nil }
+        return "A fake that claims more room than it has can pass too. Its missing part may just read as empty, and macsmart can’t tell."
+    }
+
     /// "5 min 20 s"
     public static func duration(_ seconds: Double) -> String {
         let s = Int(seconds.rounded())
@@ -209,6 +215,7 @@ public struct ReadCheckReport: Codable, Equatable, Sendable {
         if !result.slow.isEmpty {
             lines.append("  [note] Slow spots can be early signs of wear, or just the \(device.kind.noun) or the Mac being busy.")
         }
+        if let capacityCaveat { lines.append("  [note] " + capacityCaveat.replacingOccurrences(of: "’", with: "'")) }
         if outcome != .errors {
             lines.append("  [note] " + (device.kind.noHealthData.map { $0 + " This one can fail without warning, even after a pass. " }
                 ?? "This only shows that it can be read. ") + "Keep a copy of anything that matters.")
