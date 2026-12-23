@@ -57,6 +57,8 @@ sudo macsmart selftest           # have the drive test itself (--extended for th
 
 **AppleRAID sets:** when one member drive disappears from a live set, AppleRAID marks it Failed and the set goes offline until every drive is replugged. With `--allow-raid-member`, `read` also holds the set's other drives during the read (it captures them but sends them nothing). It then releases all of them together, so the set comes back whole: a software replug of every drive.
 
+**Privacy settings:** macOS decides per app whether it may use removable volumes, and that goes for `sudo` too. If your terminal may not, macsmart says so before it touches anything, and exits with 77.
+
 `read` and `selftest` refuse when:
 - a volume on the drive is in use, so it can't be unmounted (it never forces an unmount);
 - the drive is in an AppleRAID set, unless you pass `--allow-raid-member`;
@@ -72,7 +74,20 @@ sudo macsmart selftest           # have the drive test itself (--extended for th
 
 **Docks with several drives:** only the first drive an adapter offers is read. The report says so when there are others.
 
-**Exit codes:** 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage.
+**Exit codes:** 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage, 77 when macOS's privacy settings deny access to the drive.
+
+## The Mac app
+
+There is also a window for it: every drive in a USB adapter in a list, what its readings mean in plain words, and buttons for the read and the self-tests. It isn't in a release yet, so for now you build it yourself. It needs macOS 13 or later, and a Developer ID certificate to sign with:
+
+```sh
+swift Scripts/build-app.swift    # .build/app/macsmart.app
+```
+
+- **It needs your permission twice, the first time.** Reading a drive needs root, so the app comes with a small helper, and macOS asks you to turn it on in System Settings, under Login Items & Extensions. macOS then asks whether macsmart may use files on a removable volume, because that is what it takes a drive in a USB adapter for.
+- **The helper has no drive code of its own.** It runs the same `macsmart` command that ships in the app, for exactly three things: a read, a short self-test and an extended one. It only listens to this app, which macOS checks by its signature, and it quits when it has nothing to do.
+- **It keeps your reports,** in `~/Library/Application Support/macsmart/Reports`, so it knows a drive again when you plug it back in, in any adapter. Each one is a folder that `macsmart show` can read too. They stay on your Mac.
+- **To remove it,** run `macsmart.app/Contents/MacOS/macsmartApp --remove-helper` before you throw the app away.
 
 ## Why a Mac needs this
 
@@ -234,11 +249,14 @@ flowchart TB
     subgraph cli["macsmart (executable: IOKit, IOUSBHost)"]
         main["main.swift<br/>CLI: list, read, show"]
         selft["SelfTestCommand.swift<br/>selftest: start, follow, stop"]
-        reg["Registry.swift<br/>find adapters, disks, safety"]
         vol["Volumes.swift<br/>unmount / remount<br/>(Disk Arbitration)"]
         cap["CapturedAdapter.swift<br/>capture, interface, release"]
         botT["BOTTransport.swift"]
         uasT["UASTransport.swift"]
+    end
+    subgraph devices["MacSmartDevices (IOKit lookups, no root)"]
+        reg["Registry.swift<br/>find adapters, disks, safety"]
+        dbl["DriveDBLoader.swift<br/>find and load drivedb.h"]
     end
     subgraph core["MacSmartCore (pure Swift, unit tested)"]
         cmds["Commands.swift<br/>CDBs + ReadOnlyPolicy"]
@@ -252,7 +270,8 @@ flowchart TB
         vres["VolumeRestore.swift<br/>when a volume is back"]
         names["AttributeNames.swift"]
     end
-    main --> reg & cap & rep & vol
+    main --> reg & dbl & cap & rep & vol
+    dbl --> names
     cap --> desc
     botT --> cap & botC & cmds
     uasT --> cap & uasC & cmds
@@ -265,6 +284,17 @@ flowchart TB
 
 - `MacSmartCore` never touches hardware. Everything in it is tested with `swift test`, including fixtures read from real drives (`Tests/MacSmartCoreTests/Fixtures`).
 - `macsmart show DIR` renders a report from a `--dump` folder. Use it to work on the report without root or hardware.
+- The Mac app is a package of its own in `App`, because it needs a newer macOS than the command:
+
+```mermaid
+flowchart LR
+    app["macsmartApp<br/>the window"] -->|"request, over XPC"| helper["macsmartHelper<br/>root, started by launchd"]
+    helper -->|"runs, with fixed arguments"| cli["macsmart<br/>the command, bundled"]
+    cli -->|"JSON, raw pages, progress"| helper
+    helper --> app
+    app --- ac["AppCore<br/>wording, saved reports, requests;<br/>unit tested"]
+    helper --- ac
+```
 
 ## Hardware results
 
@@ -312,7 +342,7 @@ Ideas, roughly in order. Nothing here writes to a drive; that stays a hard rule.
 - **More bridges.** ASMedia, JMicron and Realtek SATA bridges, and the USB 2 (Bulk-Only) path, need testing on real hardware. Results go in the table above.
 - **NVMe in USB enclosures.** Realtek RTL9210 and JMicron JMS583 bridges pass NVMe health data through vendor commands. It's a bigger piece of work.
 - **Watching.** A `launchd` job that checks drives on a schedule and notifies when a verdict gets worse.
-- **A Mac app** for people who don't use the terminal. It would need a small privileged helper to do the capture.
+- **The Mac app in Homebrew,** as a notarized cask next to the command.
 
 ## License
 

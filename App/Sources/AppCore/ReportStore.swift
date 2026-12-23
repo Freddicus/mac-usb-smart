@@ -1,0 +1,125 @@
+// Every read is kept, so the app knows a drive again when it comes back. A saved report is a
+// folder: the raw pages, as `macsmart read --dump` writes them, plus the finished report.
+
+import Foundation
+import MacSmartCore
+
+/// A finished read: the report, with drive-specific names, and the pages it came from.
+public struct CompletedRead: Equatable, Sendable {
+    public let report: DriveReport
+    public let pages: RawPages
+
+    static func isPageName(_ s: String) -> Bool {
+        typealias F = RawPages.File
+        let fixed = [F.inquiry, F.identify, F.returnStatusSense, F.smartData, F.smartThresholds, F.selfTestLog, F.selfTestLogExtended]
+        return fixed.contains(s) || F.statisticsPages.contains { F.deviceStatistics(page: $0) == s }
+    }
+
+    public init?(_ reply: HelperReply, names: DriveReport.NameSource) {
+        guard let json = reply.report, let raw = try? JSONDecoder().decode(DriveReport.self, from: json) else { return nil }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        for (name, data) in reply.pages where CompletedRead.isPageName(name) {
+            try? data.write(to: folder.appendingPathComponent(name))
+        }
+        var p = RawPages.load(directory: folder)
+        p.adapterSilent = raw.adapterSilent
+        // Rebuilt here, because the helper leaves out the names in smartmontools' database.
+        // What only the live read knew comes from its report.
+        let ownProblems = DriveReport.build(transport: raw.transport, pages: p, names: names).problems
+        var r = DriveReport.build(transport: raw.transport, pages: p,
+                                  problems: raw.problems.filter { !ownProblems.contains($0) }, names: names)
+        // Not the same report without all of its pages (the disk may be full): then the helper's own
+        // is better, generic names and all.
+        guard (r.drive != nil || raw.drive == nil), r.attributes.count >= raw.attributes.count,
+              r.statistics.count >= raw.statistics.count else {
+            report = raw
+            pages = p
+            return
+        }
+        // A test that just ran but that the drive didn't log. The hours can differ for one that it did:
+        // the helper doesn't know the drive's own unit for them.
+        func bare(_ t: SelfTest) -> SelfTest { var t = t; t.powerOnHours = nil; return t }
+        if let test = raw.selfTests?.first, r.selfTests?.contains(where: { bare($0) == bare(test) }) != true { r.include(test) }
+        report = r
+        pages = p
+    }
+}
+
+public struct SavedReport: Equatable, Sendable, Identifiable {
+    public var id: URL { folder }
+    public let folder: URL
+    public let date: Date
+    /// Which drive it was, if the drive can be told apart (see `DriveInfo.key`).
+    public let driveKey: String?
+    public let adapter: String
+    public let report: DriveReport
+
+    public init(folder: URL, date: Date, driveKey: String?, adapter: String, report: DriveReport) {
+        self.folder = folder
+        self.date = date
+        self.driveKey = driveKey
+        self.adapter = adapter
+        self.report = report
+    }
+}
+
+public struct ReportStore: Sendable {
+    public let directory: URL
+
+    public init(directory: URL) { self.directory = directory }
+
+    public static var standard: ReportStore {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return ReportStore(directory: base.appendingPathComponent("macsmart/Reports", isDirectory: true))
+    }
+
+    private struct Info: Codable {
+        var version = 1
+        var date: Date
+        var driveKey: String?
+        var adapter: String
+    }
+
+    @discardableResult
+    public func save(_ report: DriveReport, pages: RawPages, date: Date, driveKey: String?, adapter: String) throws -> SavedReport {
+        let fm = FileManager.default
+        let mode: [FileAttributeKey: Any] = [.posixPermissions: 0o700]     // reports hold serial numbers
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: mode)
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH.mm.ss"
+        let name = f.string(from: date) + " " + UUID().uuidString.prefix(4)
+        // Built under a hidden name and then renamed, so a half-written report never shows up.
+        let draft = directory.appendingPathComponent("." + name, isDirectory: true)
+        try fm.createDirectory(at: draft, withIntermediateDirectories: true, attributes: mode)
+        do {
+            if pages.identify != nil || pages.smartData != nil { _ = try pages.save(to: draft) }
+            try Data(report.renderJSON().utf8).write(to: draft.appendingPathComponent("report.json"))
+            let info = Info(date: date, driveKey: driveKey, adapter: adapter)
+            try JSONEncoder().encode(info).write(to: draft.appendingPathComponent("info.json"))
+            let folder = directory.appendingPathComponent(name, isDirectory: true)
+            try fm.moveItem(at: draft, to: folder)
+            return SavedReport(folder: folder, date: date, driveKey: driveKey, adapter: adapter, report: report)
+        } catch {
+            try? fm.removeItem(at: draft)
+            throw error
+        }
+    }
+
+    /// Newest first. Anything unreadable is skipped.
+    public func all() -> [SavedReport] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.filter { !$0.hasPrefix(".") }.compactMap { name in
+            let folder = directory.appendingPathComponent(name, isDirectory: true)
+            guard let i = try? Data(contentsOf: folder.appendingPathComponent("info.json")),
+                  let info = try? JSONDecoder().decode(Info.self, from: i),
+                  let j = try? Data(contentsOf: folder.appendingPathComponent("report.json")),
+                  let report = try? JSONDecoder().decode(DriveReport.self, from: j) else { return nil }
+            return SavedReport(folder: folder, date: info.date, driveKey: info.driveKey, adapter: info.adapter, report: report)
+        }.sorted { $0.date > $1.date }
+    }
+
+    public func latest(driveKey: String) -> SavedReport? { all().first { $0.driveKey == driveKey } }
+}

@@ -74,6 +74,10 @@ jobs:
         env:
           EXPECT: "Names: generic"
 
+      - name: Build and test the Mac app
+        if: ${{ !cancelled() }}
+        run: swift test --package-path App
+
       - name: Install smartmontools
         if: ${{ !cancelled() }}
         run: |

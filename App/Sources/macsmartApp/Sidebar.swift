@@ -1,0 +1,53 @@
+import AppCore
+import SwiftUI
+
+struct Sidebar: View {
+    @EnvironmentObject private var model: AppModel
+
+    var body: some View {
+        List(selection: $model.selection) {
+            ForEach(model.groups) { group in
+                SwiftUI.Section(group.title) {
+                    ForEach(group.drives) { drive in
+                        let report = model.latest(drive).map { ReportText($0.report) }
+                        let condition = model.condition(drive)
+                        Row(condition: condition, title: report?.model ?? "Drive in \(drive.adapter)",
+                            subtitle: "\(drive.size), \(condition.word)")
+                            .tag(AppModel.Selection.drive(drive.id))
+                    }
+                }
+            }
+            if !model.absent.isEmpty {
+                SwiftUI.Section("Not connected") {
+                    ForEach(model.absent) { r in
+                        let text = ReportText(r.report)
+                        Row(condition: .known(text.verdict), title: text.model,
+                            subtitle: "Read \(r.date.formatted(date: .abbreviated, time: .omitted))")
+                            .tag(AppModel.Selection.saved(r.folder))
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+    }
+
+    private struct Row: View {
+        let condition: Condition
+        let title, subtitle: String
+        var body: some View {
+            HStack(spacing: 9) {
+                if condition == .busy {
+                    ProgressView().controlSize(.small).frame(width: 18)
+                } else {
+                    Image(systemName: condition.symbol).foregroundStyle(condition.color).font(.system(size: 15)).frame(width: 18)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).lineLimit(1).truncationMode(.middle)
+                    Text(subtitle).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            .padding(.vertical, 3)
+            .accessibilityElement(children: .combine)
+        }
+    }
+}

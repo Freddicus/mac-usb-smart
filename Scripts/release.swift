@@ -118,6 +118,7 @@ func checkWithCISwift() {
         ("tests", ["test"]),
         ("arm64 build", ["build", "-c", "release", "--arch", "arm64"]),
         ("x86_64 build", ["build", "-c", "release", "--arch", "x86_64"]),
+        ("app tests", ["test", "--package-path", "App"]),         // builds the app and its helper too
     ]
     // A slow line is the early sign of one that a slower Mac gives up on.
     let warnSlow = ["-Xswiftc", "-Xfrontend", "-Xswiftc", "-warn-long-expression-type-checking=300"]
