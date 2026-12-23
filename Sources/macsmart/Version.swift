@@ -1,2 +1,2 @@
 // The release command (Scripts/release.swift) sets this and commits it with the release tag.
-let macsmartVersion = "1.3.0"
+let macsmartVersion = "1.4.0"
