@@ -21,9 +21,13 @@ Temperature:        not reported
 
 ## Install
 
-Download the latest release from the [Releases page](https://github.com/Freddicus/mac-usb-smart/releases). It's a universal binary for Apple silicon and Intel Macs, needs macOS 15 or later, and is signed and notarized. The release notes have copy-and-paste install steps.
+```sh
+brew install freddicus/tap/macsmart
+```
 
-Optional: `brew install smartmontools` for drive-specific attribute names (see [Attribute names](#attribute-names-optional-smartmontools)).
+It's a universal binary for Apple silicon and Intel Macs, needs macOS 15 or later, and is signed and notarized. Homebrew also installs smartmontools, for drive-specific attribute names (see [Attribute names](#attribute-names-optional-smartmontools)). To skip that, add `--without-smartmontools`.
+
+Without Homebrew, download the same binary from the [Releases page](https://github.com/Freddicus/mac-usb-smart/releases). The release notes have copy-and-paste install steps.
 
 To build it yourself instead, you need Xcode 16 or later:
 
@@ -300,7 +304,6 @@ macsmart needs only `sudo` and nothing installed. The price is that the drive is
 
 Ideas, roughly in order. Nothing here writes to a drive; that stays a hard rule.
 
-- **Homebrew tap** (`brew install freddicus/tap/macsmart`), with smartmontools as a recommended dependency.
 - **Error log.** A read-only log page, so it fits the rules.
 - **More bridges.** ASMedia, JMicron and Realtek SATA bridges, and the USB 2 (Bulk-Only) path, need testing on real hardware. Results go in the table above.
 - **NVMe in USB enclosures.** Realtek RTL9210 and JMicron JMS583 bridges pass NVMe health data through vendor commands. It's a bigger piece of work.

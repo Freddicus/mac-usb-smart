@@ -32,7 +32,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 
 - **Never copy `drivedb.h`, or code from smartmontools, into this repo.** It's GPL. `DriveDB.swift` reimplements the format and smartctl's formatting rules. The test database in `DriveDBTests.swift` is our own text.
 - **Everything must work without it:** generic names, same verdict and exit code. The one exception is an SSD that reuses attribute 197 or 198: without its database entry it can get a false WATCH, and the warning says the meaning is uncertain. Don't silence it; on most drives it means bad sectors. Test that path with `--no-drivedb`, or run the binary under `sandbox-exec` denying reads of `/opt/homebrew/share/smartmontools`.
-- **Packaging:** the Homebrew formula should depend on smartmontools as *recommended*, so `--without-smartmontools` is possible. A tap allows that; homebrew-core doesn't allow options.
+- **Packaging:** the Homebrew formula, in [Freddicus/homebrew-tap](https://github.com/Freddicus/homebrew-tap), depends on smartmontools as *recommended*, so `--without-smartmontools` is possible. A tap allows that; homebrew-core doesn't allow options.
 - **The real file comments out its array declaration** (smartctl `#include`s it inside an array), so entries can sit at the top brace level.
 
 ## Hardware gotchas (learned the hard way)
@@ -96,6 +96,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
   - signs with the Developer ID that expires last, with a secure timestamp and the hardened runtime;
   - notarizes;
   - commits the version bump, makes a GPG-signed tag, pushes, and publishes the GitHub release.
+- **After a release, update the Homebrew formula** in `Freddicus/homebrew-tap` (`Formula/macsmart.rb`): the version in `url`, and `sha256` from the release's `.sha256` file. `release.swift` doesn't do it. Then check it with `brew update`, `brew upgrade macsmart` and `brew test freddicus/tap/macsmart`.
 - **Leave the checkout alone while it runs.** If `main` or a file changes during the build or notarization, it stops before committing, tagging or publishing.
 - **It builds in its own git worktree,** `.build/release-worktree`, which is kept between runs. The main checkout is only written to when a real run commits the version bump.
 - **Signing happens on the maintainer's Mac, by design.** The Freddicus Game Studios Developer ID key stays in the keychain and is never put in GitHub secrets. CI only builds and tests.
