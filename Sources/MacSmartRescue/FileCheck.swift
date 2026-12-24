@@ -433,7 +433,7 @@ enum ISOMedia {
 
     /// `endIsKnown`: `s` is the file. If not, it's all that comes after its start.
     static func check(_ s: ByteSource, endIsKnown: Bool) -> FileCheck.Result {
-        var at: UInt64 = 0, moov: Range<UInt64>?, data = false, meta = false, isOpen = false
+        var at: UInt64 = 0, moov: Range<UInt64>?, data = false, meta: Range<UInt64>?, isOpen = false
         while at + 8 <= s.size {
             let name = String(decoding: s.window(offset: at + 4, length: 4).bytes, as: UTF8.self)
             guard outer.contains(name) else { break }
@@ -445,11 +445,15 @@ enum ISOMedia {
             }
             // A second start is another file.
             if name == "ftyp" && at > 0 { break }
-            if name == "moov" { moov = b.body } else if name == "mdat" { data = true } else if name == "meta" { meta = true }
+            if name == "moov" { moov = b.body } else if name == "mdat" { data = true } else if name == "meta" { meta = b.body }
             at = b.body.upperBound
         }
-        guard data, moov != nil || meta else { return .init(verdict: .broken, length: at) }
-        guard let moov else { return .init(verdict: isOpen ? .broken : .outline, length: at) }
+        guard data, moov != nil || meta != nil else { return .init(verdict: .broken, length: at) }
+        guard let moov else {
+            guard isOpen, let meta else { return .init(verdict: .outline, length: at) }
+            guard let end = lastItem(s, meta), end > at, end <= s.size else { return .init(verdict: .broken, length: at) }
+            return .init(verdict: .outline, length: end)
+        }
         guard moov.upperBound - moov.lowerBound < 256 << 20 else { return .init(verdict: .outline, length: at) }
         let w = s.window(offset: moov.lowerBound, length: Int(moov.upperBound - moov.lowerBound))
         guard !w.missing else { return .init(verdict: .broken, length: at) }
@@ -470,6 +474,39 @@ enum ISOMedia {
         }
         if isOpen { return .init(verdict: reach.isSure ? verdict : .outline, length: reach.end, date: date) }
         return .init(verdict: verdict, length: at, date: date)
+    }
+
+    /// Where the last part of a HEIC photo ends, by its own list. nil if the list doesn't say.
+    private static func lastItem(_ s: ByteSource, _ meta: Range<UInt64>) -> UInt64? {
+        let length = meta.upperBound - meta.lowerBound
+        guard length > 4, length < 16 << 20 else { return nil }
+        let m = s.window(offset: meta.lowerBound, length: Int(length)).bytes
+        guard let list = child(m, 4..<m.count, "iloc"), list.count >= 10 else { return nil }
+        let version = m[list.lowerBound], sizes = m.be16(list.lowerBound + 4)
+        let place = sizes >> 12, long = sizes >> 8 & 15, base = sizes >> 4 & 15, index = version == 0 ? 0 : sizes & 15
+        var at = list.lowerBound + (version < 2 ? 8 : 10), end: UInt64 = 0
+        var items = version < 2 ? m.be16(list.lowerBound + 6) : Int(m.be32(list.lowerBound + 6))
+        while items > 0, at + 6 <= list.upperBound {
+            items -= 1
+            at += version < 2 ? 2 : 4
+            // Some parts are kept in the list itself.
+            let isInFile = version == 0 || m.be16(at) & 15 == 0
+            at += version == 0 ? 2 : 4
+            let from = m.be(at, base)
+            var parts = m.be16(at + base)
+            at += base + 2
+            while parts > 0, at + index + place + long <= list.upperBound {
+                parts -= 1
+                let (start, a) = from.addingReportingOverflow(m.be(at + index, place))
+                let n = m.be(at + index + place, long), (stop, b) = start.addingReportingOverflow(n)
+                at += index + place + long
+                guard isInFile else { continue }
+                // Without a length it is all of the file.
+                guard !a, !b, n > 0 else { return nil }
+                end = max(end, stop)
+            }
+        }
+        return end > 0 ? end : nil
     }
 
     private static func children(_ m: [UInt8], _ r: Range<Int>) -> [(String, Range<Int>)] {

@@ -86,6 +86,11 @@ public struct AdapterInfo: Equatable, Sendable {
         return bsdName == first.bsdName || bsdName.hasPrefix(first.bsdName + "s")
     }
 
+    /// Whether a volume, by its BSD name, is on this disk of the device, also in a container stacked on it.
+    public func has(volume: String, on disk: DiskInfo) -> Bool {
+        volume == disk.bsdName || volume.hasPrefix(disk.bsdName + "s") || disks.contains { $0.bsdName == volume && $0.isVirtual && $0.unit == disk.unit }
+    }
+
     /// For showing. Some flash drives have 120 characters of it; those are easier to name by disk or location.
     public var shortSerial: String { serial.count > 40 ? serial.prefix(16) + "…" : serial }
 
@@ -359,10 +364,12 @@ public func findUSBDevice(serial: String?, location: Int?) -> DeviceMatch {
 
 /// The disk of the volume that a file or folder is on, or would be on. nil if it's not on a disk, but on a server.
 public func diskHolding(path: String) -> String? {
-    var url = URL(fileURLWithPath: path), st = statfs()
-    while statfs(url.path, &st) != 0 {
-        guard url.path != "/" else { return nil }
-        url.deleteLastPathComponent()
+    // As text: a URL never gets past a ".." when it goes up.
+    var at = URL(fileURLWithPath: path).path, st = statfs()
+    while statfs(at, &st) != 0 {
+        let up = (at as NSString).deletingLastPathComponent
+        guard up.count < at.count, !up.isEmpty else { return nil }
+        at = up
     }
     let from = withUnsafePointer(to: st.f_mntfromname) { $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) } }
     return from.hasPrefix("/dev/") ? String(from.dropFirst(5)) : nil

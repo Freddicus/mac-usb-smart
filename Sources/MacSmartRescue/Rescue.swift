@@ -235,7 +235,7 @@ public final class Rescue: @unchecked Sendable {
     }
 
     /// Looks at all of a file.
-    func examine(_ f: FoundFile) -> Examined { Rescue.examine(ExtentSource(source, f.extents), name: f.name, size: f.size, guessed: f.guessed, cut: f.cut, there: there(f.extents)) }
+    func examine(_ f: FoundFile) -> Examined { Rescue.examine(ExtentSource(source, f.extents), name: f.name, size: f.size, guessed: f.guessed, deleted: f.deleted, cut: f.cut, there: there(f.extents)) }
 
     private func there(_ extents: [Span]) -> Bool? {
         var all: Bool? = true
@@ -243,7 +243,7 @@ public final class Rescue: @unchecked Sendable {
         return all
     }
 
-    static func examine(_ s: ByteSource, name: String, size: UInt64, guessed: Bool, cut: Bool, there: Bool?) -> Examined {
+    static func examine(_ s: ByteSource, name: String, size: UInt64, guessed: Bool, deleted: Bool, cut: Bool, there: Bool?) -> Examined {
         guard size > 0 else { return Examined(state: cut ? .incomplete : .complete) }
         let head = s.window(offset: 0, length: 64)
         let byStart = FileType(start: head.bytes), byName = FileType(name: name)
@@ -260,8 +260,9 @@ public final class Rescue: @unchecked Sendable {
             if guessed, byName != nil { out.state = .damaged }
             return out
         }
-        // Something else has taken its place, and that isn't what this name was about.
-        if guessed, let byName, !byName.fits(type) { return Examined(state: .damaged, nothingLeft: true) }
+        // Something else has taken its place, and that isn't what this name was about. In a file that wasn't
+        // deleted, it's only a wrong ending.
+        if deleted, guessed, let byName, !byName.fits(type) { return Examined(state: .damaged, nothingLeft: true) }
         let r = FileCheck.check(s, type, length: size)
         out.date = r.date
         out.print = print(s, r.verdict == .whole || r.verdict == .outline ? r.length : size)

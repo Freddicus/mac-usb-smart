@@ -54,10 +54,10 @@ public enum Copier {
                 if givingUp { map.failed.remove(r); map.unreadable.insert(r) } else { map.failed.insert(r) }
                 return false
             case .gone:
-                // Hanging up is how a read that hangs is stopped. That says nothing about the place.
-                if cancelled() { stop = .stopped; return false }
                 map.failed.remove(r)
                 map.vanished.insert(r)
+                // Hanging up is how a read that hangs is stopped. The place comes last then, but isn't given up.
+                if cancelled() { stop = .stopped; return false }
                 stop = .gone
                 return false
             }

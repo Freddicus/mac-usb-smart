@@ -142,9 +142,7 @@ private func callingUser() -> uid_t {
 private func serveDevice(_ name: String, writingTo paths: [String]) -> (ServedSource, AdapterInfo, DiskInfo) {
     let (device, disk) = findDisk(name, location: nil)
     for p in paths {
-        guard let own = diskHolding(path: p) else { continue }
-        // What is stacked on it, like an APFS volume, has a number of its own.
-        if own == disk.bsdName || own.hasPrefix(disk.bsdName + "s") || device.disks.contains(where: { $0.isVirtual && $0.bsdName == own }) {
+        if let own = diskHolding(path: p), device.has(volume: own, on: disk) {
             fail("\(p) is on \(disk.bsdName) itself. Nothing may be written there, because that destroys what could still be found. Choose a place on another disk", code: 2)
         }
     }

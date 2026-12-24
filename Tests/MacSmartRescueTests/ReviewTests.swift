@@ -65,6 +65,19 @@ private let someone = CopyMap.Device(name: "a", kind: "b", key: nil)
     #expect(sum.lostStart && items.map(\.name) == ["ONE.JPG"])
 }
 
+@Test func aWrongEndingIsNoDamage() {
+    // A PNG that somebody called .jpg, on a volume without its start.
+    var v = MadeFAT(bits: 32)
+    let one = photo(1, type: "public.png")
+    v.store(one, in: Array(1000..<1000 + (one.count + 511) / 512))
+    v.store(MadeFAT.dots(5, 0) + MadeFAT.entry("ONE.JPG", cluster: 1000, size: one.count), in: [5])
+    v.store(MadeFAT.dots(6, 5), in: [6])
+    v.put(v.root, MadeFAT.entry("DCIM", folder: true, cluster: 5))
+    for i in 0..<v.data { v.b[i] = 0 }
+    let (_, items, _) = search(Bytes(v.b))
+    #expect(items.map(\.name) == ["ONE.JPG"] && items.map(\.state) == [.complete])
+}
+
 // MARK: Folders
 
 private func names(_ n: Int) -> [UInt8] { (0..<n).flatMap { MadeFAT.entry(String(format: "F%03d.TXT", $0), cluster: 100 + $0, size: 10) } }
@@ -168,6 +181,22 @@ private func film(lengths: Int = 4, open: Bool = false) -> [UInt8] {
     #expect(sizes == [f.count, p.count] && items.allSatisfy { $0.state == .complete })
 }
 
+@Test func aHEICWithoutASizeEndsWhereItsLastPartDoes() {
+    // Two parts, 700 and 300 bytes long, the second one counted from a base.
+    func start(_ at: Int) -> [UInt8] {
+        let one: [UInt8] = joined(number(1, 2), number(0, 2), number(0), number(1, 2), number(at), number(700))
+        let two: [UInt8] = joined(number(2, 2), number(0, 2), number(at), number(1, 2), number(700), number(300))
+        let iloc = box("iloc", number(0), [0x44, 0x40], number(2, 2), one, two)
+        return box("ftyp", Array("heic".utf8), number(0)) + box("meta", number(0), iloc)
+    }
+    let at = start(0).count + 8
+    let file: [UInt8] = start(at) + number(0) + Array("mdat".utf8) + content(1, 1000)
+    var b = [UInt8](repeating: 0, count: 1 << 20)
+    b.replaceSubrange(4096..<4096 + file.count, with: file)
+    let (_, items, _) = search(Bytes(b))
+    #expect(items.map { Int($0.size) } == [file.count] && items.map(\.state) == [.notChecked])
+}
+
 // MARK: Stopping
 
 @Test func aClipThatWasBeingReadIsntCalledComplete() {
@@ -196,6 +225,18 @@ private func film(lengths: Int = 4, open: Bool = false) -> [UInt8] {
     map.frontier = s.size
     #expect(Copier.run(from: s, map: &map, write: { _, _ in .ok }, cancelled: { s.stopped }) == .stopped)
     #expect(map.unreadable.isEmpty && map.vanished == SpanSet(place))
+}
+
+@Test func afterStoppingAReadThatHangsItGoesOnElsewhere() {
+    let MB: UInt64 = 1 << 20, d = PretendDevice(size: 8 << 20)
+    d.fatal = [2 * MB..<2 * MB + 512]
+    var map = CopyMap(device: someone, size: d.size)
+    #expect(Copier.run(from: d, map: &map, write: { _, _ in .ok }, cancelled: { d.isGone }) == .stopped)
+    d.replug()
+    d.forgetReads()
+    #expect(Copier.run(from: d, map: &map, write: { _, _ in .ok }, cancelled: { d.isGone }) == .stopped)
+    // All the rest came first.
+    #expect(d.reads.first?.offset == 3 * MB && map.done.total == 7 * MB && map.unreadable.isEmpty)
 }
 
 @Test func aPlaceInADeadAreaThatMakesItDisappearIsRememberedToo() {
@@ -254,17 +295,19 @@ private func film(lengths: Int = 4, open: Bool = false) -> [UInt8] {
     defer { try? FileManager.default.removeItem(at: d) }
     var c = MadeCamera()
     func unit(_ first: UInt8, _ n: Int) -> [UInt8] { [0, 0, UInt8(n >> 8), UInt8(n & 255), first] + content(n, n - 1) }
-    c.entry(0, kind: 1, start: t0, end: t0 + 9000)
+    c.entry(0, kind: 1, start: t0, end: t0 + 60_000)
     // A pause makes two clips.
     c.fill(0, [0, 66, 8000, 8066].map { MadeCamera.chunk("h264", time: t0 + $0, $0 % 8000 == 0 ? unit(0x67, 12) + unit(0x68, 5) + unit(0x65, 300) : unit(0x41, 200)) })
     let (r, items, sum) = search(PretendDevice(c.bytes), byContent: false, direct: true)
     let first = r.save(items, to: d)
-    #expect(items.count == 1 && first.saved.count == 2)
+    #expect(items.count == 1 && first.saved.count == 2 && first.cut == 1)
     // Stopped once the first one is there.
     let to = d.appendingPathComponent("second")
     try FileManager.default.createDirectory(at: to, withIntermediateDirectories: true)
     let out = r.save(items, to: to, cancelled: { (try? FileManager.default.contentsOfDirectory(atPath: to.path))?.contains { $0.hasSuffix(".mp4") } == true })
     #expect(out.saved.count == 1 && out.ended?.item == items[0].id && out.ended?.problem == .stopped)
+    // It comes again with the rest, and is counted then.
+    #expect(out.cut == 0)
     let json = RescueReport(name: "x", items: items, summary: sum, saved: out).renderJSON()
     #expect(json.contains("\"state\" : \"not read yet\"") && !json.contains("\"state\" : \"complete\""))
 }

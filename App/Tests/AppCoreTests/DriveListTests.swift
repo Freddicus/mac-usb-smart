@@ -1,3 +1,4 @@
+import Foundation
 import MacSmartDevices
 import Testing
 @testable import AppCore
@@ -79,4 +80,19 @@ let raidPair = [
     func key(_ v: MountedVolume) -> String? { DriveList.groups(adapters: [a], mounted: ["disk4s1": v])[0].drives[0].key }
     #expect(key(MountedVolume(name: "Stick", path: "/Volumes/Stick", uuid: "V")) == "V@9")
     #expect(key(MountedVolume(name: "Stick", path: "/Volumes/Stick")) == nil)
+}
+
+@Test func aPlaceOnADiskIsFoundWhateverThePathLooksLike() {
+    let own = diskHolding(path: NSTemporaryDirectory())
+    #expect(own?.hasPrefix("disk") == true)
+    for p in ["not/there/yet", "missing/../a.img", "missing/../../..//x/../.."] { #expect(diskHolding(path: NSTemporaryDirectory() + p)?.hasPrefix("disk") == true) }
+    #expect(diskHolding(path: "/dev") == nil)
+}
+
+@Test func aVolumeBelongsToItsOwnSlot() {
+    func disk(_ n: String, _ unit: Int, virtual: Bool = false) -> DiskInfo { DiskInfo(bsdName: n, content: "", isWhole: false, isVirtual: virtual, unit: unit) }
+    let one = disk("disk4", 0), two = disk("disk40", 1)
+    let dock = AdapterInfo(product: "Dock", vendorID: 1, productID: 1, serial: "", locationID: 1, disks: [one, disk("disk4s1", 0), disk("disk5s1", 0, virtual: true), two, disk("disk6s1", 1, virtual: true)])
+    #expect(["disk4", "disk4s1", "disk5s1"].allSatisfy { dock.has(volume: $0, on: one) && !dock.has(volume: $0, on: two) })
+    #expect(["disk40", "disk40s2", "disk6s1"].allSatisfy { dock.has(volume: $0, on: two) && !dock.has(volume: $0, on: one) })
 }

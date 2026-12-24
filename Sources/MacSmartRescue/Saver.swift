@@ -42,9 +42,12 @@ extension Rescue {
                     card?.vanished = false
                     let clips = card?.clips(in: r, cancelled: cancelled) ?? []
                     if isDirect, card?.vanished == true { throw SaveProblem.gone }
-                    if clips.isEmpty { throw cancelled() ? SaveProblem.stopped : SaveProblem.nothingThere }
-                    if Rescue.isCut(r, clips) { out.cut += 1 }
+                    // The last clip was still being read.
+                    if cancelled() { throw SaveProblem.stopped }
+                    if clips.isEmpty { throw SaveProblem.nothingThere }
                     for c in clips { out.saved.append(try saveClip(item, c, to: folder, cancelled: cancelled)) }
+                    // If it ended before this, the recording comes again with the rest.
+                    if Rescue.isCut(r, clips) { out.cut += 1 }
                 }
             } catch let p as SaveProblem {
                 // These would only happen again with the next one.
@@ -80,7 +83,7 @@ extension Rescue {
         if missing { state = .incomplete } else if state == .notRead {
             // It was read once. What is looked at now is the file on the Mac.
             guard let written = try? DeviceCopy.open(draft.url) else { throw SaveProblem.system("could not read it back") }
-            state = Rescue.examine(written, name: item.name, size: item.size, guessed: item.guessed, cut: false, there: true).state
+            state = Rescue.examine(written, name: item.name, size: item.size, guessed: item.guessed, deleted: item.deleted, cut: false, there: true).state
         }
         return Saved(item: item.id, url: try Rescue.place(draft.url, item.unnamed ? ["Without a Name"] : item.folder, item.name, state, in: folder), state: state)
     }
