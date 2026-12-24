@@ -44,6 +44,11 @@ public enum FileCheck {
         }
         // Cut short: the file says that it is longer than it is.
         if let length, r.verdict != .unknown, r.length > length { r.verdict = .broken; r.length = length }
+        // Sound that stops early, with something else after it that isn't a known kind of note.
+        if let length, r.verdict == .whole, r.length < length, type == .mp3 || type == .aac {
+            let rest = s.window(offset: r.length, length: Int(min(4096, length - r.length))).bytes
+            if !rest.matches(0, "APETAGEX"), !rest.matches(0, "LYRICSBEGIN"), rest.contains(where: { $0 != rest[0] }) { r.verdict = .broken }
+        }
         if r.length > s.size { r.length = s.size; if r.verdict != .unknown { r.verdict = .broken } }
         return r
     }
@@ -162,9 +167,16 @@ public enum FileCheck {
         let total = UInt64(s.window(offset: 0, length: 8).bytes.le32(4)) + 8
         guard total <= s.size + 1 else { return Result(verdict: .broken, length: s.size) }
         var at: UInt64 = 12, chunks = 0
+        var verdict = Verdict.outline
         while at + 8 <= total, chunks < 100_000 {
-            let h = s.window(offset: at, length: 8).bytes
+            let h = s.window(offset: at, length: 12).bytes
             guard h[0..<4].allSatisfy({ (0x20...0x7E).contains($0) }) else { return Result(verdict: .broken, length: at) }
+            if h.matches(0, "LIST"), h.matches(8, "movi") {
+                let end = at + 8 + UInt64(h.le32(4))
+                guard end <= s.size, let bad = frames(s, at + 12, end) else { return Result(verdict: .broken, length: min(end, s.size)) }
+                if bad < end { return Result(verdict: .broken, length: bad) }
+                verdict = .whole
+            }
             at += 8 + (UInt64(h.le32(4)) + 1) / 2 * 2
             chunks += 1
         }
@@ -172,7 +184,21 @@ public enum FileCheck {
         // Films over 1 GB go on in further stretches.
         var end = total
         while end + 12 <= s.size, case let h = s.window(offset: end, length: 12).bytes, h.matches(0, "RIFF"), h.matches(8, "AVIX") { end += UInt64(h.le32(4)) + 8 }
-        return Result(verdict: end <= s.size + 1 ? .outline : .broken, length: min(end, s.size))
+        return Result(verdict: end > s.size + 1 ? .broken : end > total + 1 ? .outline : verdict, length: min(end, s.size))
+    }
+
+    /// From frame to frame of an AVI. Gives where it stops making sense, or the end. nil if there are none.
+    private static func frames(_ s: ByteSource, _ start: UInt64, _ end: UInt64) -> UInt64? {
+        var at = start, count = 0
+        while at + 8 <= end {
+            let h = s.window(offset: at, length: 8).bytes
+            if h.matches(0, "LIST") { at += 12; continue }
+            let numbered = (0x30...0x39).contains(h[0]) && (0x30...0x39).contains(h[1]) && [Array("dc".utf8), Array("db".utf8), Array("wb".utf8), Array("tx".utf8), Array("pc".utf8)].contains(Array(h[2..<4]))
+            guard numbered || h.matches(0, "ix") || h.matches(0, "JUNK") || h.matches(0, "idx1") else { return at }
+            at += 8 + (UInt64(h.le32(4)) + 1) / 2 * 2
+            count += 1
+        }
+        return count == 0 ? nil : at > end + 1 ? start : end
     }
 
     private static func asf(_ s: ByteSource) -> Result {
@@ -441,6 +467,7 @@ enum ISOMedia {
         guard let places else { return .outline }
         let codec = String(decoding: m[min(m.count, stsd.lowerBound + 12)..<min(m.count, stsd.lowerBound + 16)], as: UTF8.self)
         let parts = ["avc1", "avc3", "hvc1", "hev1"].contains(codec)
+        let pictures = ["jpeg", "mjpa", "mjpb"].contains(codec)
         let same = Int(m.be32(stsz.lowerBound + 4)), samples = Int(m.be32(stsz.lowerBound + 8)), chunks = Int(m.be32(places.lowerBound + 4)), runs = Int(m.be32(stsc.lowerBound + 4))
         guard samples > 0, chunks > 0 else { return .outline }              // a film in fragments has its tables elsewhere
         guard samples < 50_000_000, places.count >= 8 + chunks * (wide == nil ? 4 : 8), same > 0 || stsz.count >= 12 + samples * 4,
@@ -460,12 +487,18 @@ enum ISOMedia {
             sample += n
             let total = sizes.reduce(0, +)
             guard at <= fileEnd, UInt64(total) <= fileEnd - at else { return .broken }
-            guard parts, total > 0 else { continue }
+            guard parts || pictures, total > 0 else { continue }
             guard total < 256 << 20 else { return .broken }
             let w = s.window(offset: at, length: total)
             guard !w.missing else { return .broken }
             var start = 0
             for size in sizes {
+                // Each picture is a JPEG, sometimes with a few bytes before it.
+                if pictures {
+                    guard size > 16, (0..<16).contains(where: { w.bytes[start + $0] == 0xFF && w.bytes[start + $0 + 1] == 0xD8 }) else { return .broken }
+                    start += size
+                    continue
+                }
                 var i = start
                 while i < start + size {
                     guard i + 4 < start + size else { return .broken }
@@ -476,6 +509,6 @@ enum ISOMedia {
                 start += size
             }
         }
-        return parts ? .whole : .outline
+        return parts || pictures ? .whole : .outline
     }
 }
