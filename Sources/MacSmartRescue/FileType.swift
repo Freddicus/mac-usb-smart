@@ -150,23 +150,27 @@ final class ExtentSource: ByteSource {
     let source: ByteSource
     let extents: [Span]
     let size: UInt64
+    /// Where the extents end. After that, it's zeros.
+    private let filled: UInt64
     private var starts: [UInt64] = []
 
-    init(_ source: ByteSource, _ extents: [Span]) {
+    init(_ source: ByteSource, _ extents: [Span], zeros: UInt64 = 0) {
         self.source = source
         self.extents = extents
         var at: UInt64 = 0
         for e in extents { starts.append(at); at += e.length }
-        size = at
+        filled = at
+        size = at + zeros
     }
 
     func read(_ offset: UInt64, _ length: Int) -> Reading {
         guard length > 0 else { return .data([]) }
         guard offset <= size, UInt64(length) <= size - offset else { return .unreadable }
+        guard offset < filled else { return .data([UInt8](repeating: 0, count: length)) }
         var low = 0, high = starts.count - 1
         while low < high { let mid = (low + high + 1) / 2; if starts[mid] <= offset { low = mid } else { high = mid - 1 } }
         var out: [UInt8] = [], at = offset, i = low
-        let end = offset + UInt64(length)
+        let end = min(filled, offset + UInt64(length))
         while at < end {
             let inside = at - starts[i], n = min(extents[i].length - inside, end - at)
             switch source.read(extents[i].offset + inside, Int(n)) {
@@ -176,6 +180,7 @@ final class ExtentSource: ByteSource {
             at += n
             i += 1
         }
+        if out.count < length { out += [UInt8](repeating: 0, count: length - out.count) }
         return .data(out)
     }
 }

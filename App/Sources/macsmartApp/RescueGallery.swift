@@ -23,6 +23,11 @@ struct GalleryView: View {
             SaveBar(rescue: rescue)
         }
         .quickLookPreview($rescue.looking)
+        .confirmationDialog("Is this the same \(rescue.noun)?", isPresented: $rescue.asksWhetherSame) {
+            Button("It’s the Same, Go On") { rescue.itIsTheSame() }
+        } message: {
+            Text((rescue.candidate.map { "\($0.drive.title), \($0.drive.size), is connected. It" } ?? "It") + " has no serial number, so macsmart can’t tell. If it’s another one, its data would get mixed in with this.")
+        }
     }
 
     @ViewBuilder private var files: some View {
@@ -86,9 +91,9 @@ private struct Notices: View {
         switch a {
         case .searchAll: Button("Search All of It") { rescue.searchEverything() }.disabled(rescue.isSearching || rescue.saving != nil || rescue.isLost)
         case .makeCopy: Button("Make a Copy…") { chooseCopyPlace() }.disabled(rescue.saving != nil)
-        case .goOn: if let c = rescue.candidate { Button("Go On Copying") { rescue.goOn(with: c.drive) }.disabled(rescue.saving != nil) }
-        case .tryAgain: if let c = rescue.candidate { Button("Try Those Places Again") { rescue.tryAgain(with: c.drive) }.disabled(rescue.saving != nil) }
-        case nil: if rescue.isLost, let c = rescue.candidate { Button(c.isCertain ? "Go On" : "Go On With \(c.drive.title)") { rescue.goOn(with: c.drive) }.disabled(rescue.saving != nil) }
+        case .goOn: if rescue.candidate != nil { Button("Go On Copying") { rescue.resume() }.disabled(rescue.saving != nil) }
+        case .tryAgain: if rescue.candidate != nil { Button("Try Those Places Again") { rescue.resume(tryingAgain: true) }.disabled(rescue.saving != nil) }
+        case nil: if rescue.isLost, let c = rescue.candidate { Button(c.isCertain ? "Go On" : "Go On With \(c.drive.title)") { rescue.resume() }.disabled(rescue.saving != nil) }
         }
     }
 

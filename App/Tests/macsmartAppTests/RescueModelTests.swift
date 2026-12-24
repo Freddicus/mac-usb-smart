@@ -133,7 +133,7 @@ private final class Card: ByteSource, @unchecked Sendable {
     func replug(as n: Int) { present = false; changed?(); card.replug(); number = n; present = true; changed?() }
     func until(_ what: () -> Bool, _ line: Int = #line) async {
         for _ in 0..<800 where !what() { try? await Task.sleep(nanoseconds: 10_000_000) }
-        #expect(what(), "timed out, line \(line)")
+        if !what() { Issue.record("timed out, line \(line)") }
     }
     var rescue: RescueModel { model.rescues.last! }
     var showsRescue: Bool { model.rescues.last.map { model.selection == .rescue($0.id) } ?? false }
@@ -723,4 +723,264 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     #expect(waiting.phase == .paused(.gone) && b.requests == [5, 60])
     await b.model.closeRescues()
     #expect(b.model.rescues.isEmpty)
+}
+
+@MainActor @Test func startingOverCanKeepTheOldRescueOpen() async throws {
+    let b = Bench()
+    b.begin(copy: true)
+    await b.until { b.rescue.summary != nil }
+    await b.until { b.open == 0 }
+    let old = b.rescue, drive = b.model.drives[0], copy = old.copy!
+    b.model.selection = .drive(drive.id)
+    await b.model.startOver(drive, keepingOpen: true)
+    let new = b.rescue
+    #expect(b.model.rescues.count == 2 && new !== old && new.phase == .choosing && b.showsRescue && !old.isClosed)
+    // Its copy is taken, so it isn't offered.
+    #expect(new.earlier.isEmpty)
+    new.wantsCopy = true
+    new.start()
+    await b.until { new.summary != nil }
+    #expect(b.requests == [5, 5] && new.items.count == 8 && new.copy != copy && old.items.count == 8)
+    // From now on, the card's page leads to the new one.
+    #expect(b.model.openRescue(of: drive) === new)
+}
+
+@MainActor @Test func startingOverCanCloseTheOldRescue() async throws {
+    let b = Bench()
+    b.begin(copy: true)
+    await b.until { b.rescue.summary != nil }
+    await b.until { b.open == 0 }
+    let old = b.rescue, copy = old.copy!
+    await b.model.startOver(b.model.drives[0], keepingOpen: false)
+    #expect(old.isClosed && b.model.rescues.count == 1 && b.rescue !== old && b.rescue.phase == .choosing && b.showsRescue)
+    // Nothing is thrown away: the new one may turn out worse.
+    #expect(FileManager.default.fileExists(atPath: copy.path) && b.rescue.earlier.map(\.url.path) == [copy.path])
+}
+
+@MainActor @Test func aDirectRescueCanNotStayOpenBesideANewOne() async throws {
+    let b = Bench(.withNames())
+    b.begin(copy: false)
+    await b.until { b.rescue.summary != nil }
+    let old = b.rescue
+    await b.model.startOver(b.model.drives[0], keepingOpen: true)
+    #expect(old.isClosed && b.model.rescues.count == 1 && b.model.reading == nil && b.rescue.phase == .choosing)
+    await b.until { b.open == 0 }
+    b.rescue.wantsCopy = false
+    b.rescue.start()
+    await b.until { b.rescue.summary != nil }
+    #expect(b.rescue.items.count == 8 && b.requests == [5, 5])
+}
+
+@MainActor @Test func startingOverCutsNothingOff() async throws {
+    let b = Bench()
+    b.card.set(slow: true)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .copying }
+    let old = b.rescue
+    await b.model.startOver(b.model.drives[0], keepingOpen: false)
+    await b.model.startOver(b.model.drives[0], keepingOpen: true)
+    #expect(!old.isClosed && old.phase == .copying && b.model.rescues.count == 1)
+    b.card.set()
+    await b.until { old.summary != nil }
+}
+
+@MainActor @Test func theOldRescueDoesNotTakeTheCardFromTheNewOne() async throws {
+    let b = Bench()
+    b.card.set(fatal: (3 << 20)..<(3 << 20) + 512)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .paused(.gone) }
+    await b.until { b.open == 0 }
+    let old = b.rescue
+    b.card.replug()
+    await b.model.startOver(b.model.drives[0], keepingOpen: true)
+    let new = b.rescue
+    new.wantsCopy = true
+    new.start()
+    await b.until { new.phase == .paused(.gone) }
+    await b.until { b.open == 0 }
+    // Both wait for it. Only the new one goes on by itself.
+    b.replug(as: 9)
+    await b.until { new.phase == .gallery && new.summary != nil }
+    await b.until { b.open == 0 }
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    #expect(old.phase == .paused(.gone) && b.requests == [5, 5, 9])
+    // It still can, if the user wants it to.
+    old.goOn(with: try #require(old.candidate).drive)
+    await b.until { old.phase == .gallery && old.summary != nil }
+    #expect(old.items.count == 7)
+}
+
+@MainActor @Test func aCardThatCanNotBeToldApartNeedsAYes() async throws {
+    let b = Bench()
+    b.serial = nil
+    b.model.refresh()
+    b.card.set(slow: true)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .copying }
+    b.rescue.stop()
+    await b.until { b.rescue.phase == .paused(.stopped) }
+    await b.until { b.open == 0 }
+    b.card.set()
+    // It may be another card of this size by now, and that must not end up in the first one's copy.
+    b.rescue.resume()
+    #expect(b.rescue.asksWhetherSame && b.rescue.phase == .paused(.stopped) && b.requests == [5])
+    b.rescue.itIsTheSame()
+    await b.until { b.rescue.summary != nil }
+    #expect(!b.rescue.asksWhetherSame && b.requests == [5, 5] && b.rescue.map?.isComplete == true)
+}
+
+@MainActor @Test func aCardWithANumberGoesOnWithoutAQuestion() async throws {
+    let b = Bench()
+    b.card.set(fatal: (3 << 20)..<(3 << 20) + 512)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .paused(.gone) }
+    b.replug(as: 9)
+    await b.until { b.rescue.phase == .gallery && b.rescue.summary != nil }
+    await b.until { b.open == 0 }
+    b.card.set()
+    b.rescue.resume(tryingAgain: true)
+    #expect(!b.rescue.asksWhetherSame && b.rescue.tryingAgain)
+    await b.until { b.rescue.phase == .gallery && b.rescue.summary != nil }
+    #expect(b.rescue.map?.isComplete == true && b.rescue.items.count == 8)
+}
+
+@MainActor @Test func theOldRescueGoesOnWhenTheNewOneIsGivenUp() async throws {
+    let b = Bench()
+    b.card.set(fatal: (3 << 20)..<(3 << 20) + 512)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .paused(.gone) }
+    await b.until { b.open == 0 }
+    let old = b.rescue
+    b.card.replug()
+    await b.model.startOver(b.model.drives[0], keepingOpen: true)
+    #expect(old.isSetAside)
+    // While the choice is open, the card is the new one's.
+    b.replug(as: 9)
+    #expect(old.phase == .paused(.gone) && b.requests == [5])
+    await b.model.closeRescue(b.rescue)
+    #expect(!old.isSetAside)
+    await b.until { old.phase == .gallery && old.summary != nil }
+    #expect(b.requests == [5, 9])
+}
+
+@MainActor @Test func ofManyRescuesOnlyTheLastOneTakesTheCard() async throws {
+    let b = Bench()
+    b.card.set(fatal: (3 << 20)..<(3 << 20) + 512)
+    func starts(_ r: RescueModel) async {
+        await b.until { r.phase == .paused(.gone) }
+        await b.until { b.open == 0 }
+        b.card.replug()
+    }
+    b.begin(copy: true)
+    let first = b.rescue
+    await starts(first)
+    await b.model.startOver(b.model.drives[0], keepingOpen: true)
+    b.rescue.wantsCopy = true
+    b.rescue.start()
+    let second = b.rescue
+    await starts(second)
+    // The user goes back to the first one, which drops out in another place, and later begins a third.
+    b.card.set(fatal: (5 << 20)..<(5 << 20) + 512)
+    first.goOn(with: b.model.drives[0])
+    await starts(first)
+    #expect(second.isSetAside && !first.isSetAside)
+    await b.model.startOver(b.model.drives[0], keepingOpen: true)
+    b.rescue.wantsCopy = true
+    b.rescue.start()
+    let third = b.rescue
+    #expect(third !== first && third !== second)
+    await starts(third)
+    let before = b.requests.count
+    b.replug(as: 9)
+    await b.until { third.phase == .gallery && third.summary != nil }
+    await b.until { b.open == 0 }
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    #expect(b.requests.count == before + 1 && first.phase == .paused(.gone) && second.phase == .paused(.gone))
+}
+
+@MainActor @Test func closingADirectRescueGivesTheCardToTheNewOne() async throws {
+    let b = Bench()
+    b.card.set(fatal: (3 << 20)..<(3 << 20) + 512)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .paused(.gone) }
+    await b.until { b.open == 0 }
+    let old = b.rescue
+    b.card.replug()
+    await b.model.startOver(b.model.drives[0], keepingOpen: true)
+    b.replug(as: 9)
+    b.rescue.wantsCopy = false
+    b.rescue.start()
+    await b.until { b.rescue.summary != nil }
+    // The old one has waited for the card since, and must not get it in between.
+    await b.model.startOver(b.model.drives[0], keepingOpen: false)
+    await b.until { b.open == 0 }
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    #expect(old.phase == .paused(.gone) && b.rescue.phase == .choosing && b.showsRescue && b.requests == [5, 9])
+}
+
+@MainActor @Test func aCopyThatIsBeingMadeIsKeptWhenTheAppQuits() async throws {
+    let b = Bench(), to = b.folder.appendingPathComponent("Elsewhere")
+    b.begin(copy: false)
+    await b.until { b.rescue.summary != nil }
+    b.rescue.makeCopy(in: to)
+    #expect(b.rescue.phase == .connecting)
+    await b.model.closeRescues()
+    #expect(b.model.copies.all().count == 1 && files(to).count == 2)
+}
+
+@Test func quittingAsksAboutAllThatItEnds() {
+    #expect(QuitQuestion.about(nil) == nil && QuitQuestion.about(.read) == nil)
+    #expect(QuitQuestion.about(.check)?.title == "Stop the check and quit?" && QuitQuestion.about(.check)?.goOn == "Keep Checking")
+    #expect(QuitQuestion.about(nil, saving: true)?.title == "Stop saving and quit?")
+    // A read alone needs no question, but files that are being saved do.
+    let read = QuitQuestion.about(.read, saving: true)
+    #expect(read?.title == "Stop saving and quit?" && read?.goOn == "Keep Saving")
+    let both = QuitQuestion.about(.extendedTest, volumes: "Jam Pool", saving: true)
+    #expect(both?.title == "Stop the self-test and saving, and quit?" && both?.goOn == "Cancel")
+    #expect(both?.text.contains("Jam Pool comes back first") == true && both?.text.contains("saved already") == true)
+    #expect(QuitQuestion.about(.check, saving: true, copying: true)?.title == "Stop the check, saving and copying, and quit?")
+}
+
+@MainActor @Test func aYesIsOnlyForTheCardThatWasAskedAbout() async throws {
+    let b = Bench()
+    b.serial = nil
+    b.model.refresh()
+    b.card.set(slow: true)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .copying }
+    b.rescue.stop()
+    await b.until { b.rescue.phase == .paused(.stopped) }
+    await b.until { b.open == 0 }
+    b.card.set()
+    b.rescue.resume()
+    #expect(b.rescue.asksWhetherSame)
+    // Another one just like it, while the question is on screen.
+    b.replug(as: 9)
+    #expect(!b.rescue.asksWhetherSame)
+    b.rescue.itIsTheSame()
+    #expect(b.rescue.phase == .paused(.stopped) && b.requests == [5])
+    // Asked again, it's about this one.
+    b.rescue.resume()
+    b.rescue.itIsTheSame()
+    await b.until { b.rescue.summary != nil }
+    #expect(b.requests == [5, 9])
+}
+
+@MainActor @Test func anEarlierCopyThatIsUsedCountsAsTheNewestRescue() async throws {
+    let b = Bench()
+    b.begin(copy: true)
+    await b.until { b.rescue.summary != nil }
+    await b.until { b.open == 0 }
+    let drive = b.model.drives[0]
+    await b.model.closeRescue(b.rescue)
+    b.model.startRescue(drive)
+    b.rescue.wantsCopy = true
+    b.rescue.start()
+    await b.until { b.rescue.summary != nil }
+    await b.until { b.open == 0 }
+    let old = b.rescue
+    await b.model.startOver(drive, keepingOpen: true)
+    b.rescue.use(try #require(b.rescue.earlier.first))
+    await b.until { b.rescue.summary != nil }
+    #expect(b.rescue !== old && b.model.openRescue(of: drive) === b.rescue)
 }

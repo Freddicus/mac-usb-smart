@@ -53,7 +53,8 @@ enum FAT {
     }
 
     /// `strict`: stop at the first line that can't be one, because nothing says that this is a folder.
-    static func entries(_ b: [UInt8], strict: Bool = false) -> (entries: [Entry], ended: Bool) {
+    /// `wide`: the cluster's number has an upper half. Where 16 bits are enough, other systems keep other things there.
+    static func entries(_ b: [UInt8], strict: Bool = false, wide: Bool = true) -> (entries: [Entry], ended: Bool) {
         var out: [Entry] = [], long: [UInt16] = [], longSum: UInt8?
         for i in stride(from: 0, to: b.count - 31, by: 32) {
             if b[i] == 0 { return (out, true) }
@@ -91,7 +92,7 @@ enum FAT {
                 }
                 name = text(base, lower & 0x08 != 0) + (ext.isEmpty ? "" : "." + text(ext, lower & 0x10 != 0))
             }
-            out.append(Entry(name: name, isFolder: attributes & 0x10 != 0, cluster: UInt32(b.le16(i + 20)) << 16 | UInt32(b.le16(i + 26)),
+            out.append(Entry(name: name, isFolder: attributes & 0x10 != 0, cluster: (wide ? UInt32(b.le16(i + 20)) << 16 : 0) | UInt32(b.le16(i + 26)),
                              size: UInt64(b.le32(i + 28)), modified: Clusters.date(b.le16(i + 24), b.le16(i + 22)), deleted: deleted))
         }
         return (out, false)
@@ -125,7 +126,7 @@ enum FAT {
         func walk(_ own: UInt32, _ bytes: [UInt8], _ path: [String], deleted: Bool) {
             guard path.count < Clusters.deepest else { return }
             var near = own
-            for e in entries(bytes, strict: deleted).entries where out.count < Clusters.mostFiles {
+            for e in entries(bytes, strict: deleted, wide: l.bits == 32).entries where out.count < Clusters.mostFiles {
                 let gone = deleted || e.deleted
                 if e.isFolder {
                     if gone { if later.count < Clusters.mostFolders { later.append((e.cluster, path + [e.name])) }; continue }
@@ -289,7 +290,7 @@ enum FAT {
                 let b = source.window(offset: clusters.offset(c), length: Int(clusters.size)).bytes
                 // Without a table, the next cluster belongs to the folder if it looks as if it did.
                 if c > first, b[0] == 0x2E || b[0] == 0 || b[11] & 0xC0 != 0 || !plausible(b) { break }
-                let (e, ended) = entries(b, strict: true)
+                let (e, ended) = entries(b, strict: true, wide: clusters.last > 0xFFFF)
                 out += e
                 if ended { break }
                 c += 1

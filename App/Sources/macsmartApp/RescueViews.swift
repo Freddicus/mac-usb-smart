@@ -30,14 +30,45 @@ struct RescueSection: View {
     }
 
     private var details: some View {
-        let own = model.openRescue(of: drive) != nil
-        return VStack(alignment: .leading, spacing: 10) {
-            Button(own ? "Show the Open Rescue" : "Rescue Files…") { model.startRescue(drive) }
-                .buttonStyle(ActionButton())
-                .disabled(!own && (model.job != nil || model.removingHelper))
+        VStack(alignment: .leading, spacing: 10) {
+            if let open = model.openRescue(of: drive) {
+                OpenRescueButtons(rescue: open, drive: drive)
+            } else {
+                Button("Rescue Files…") { model.startRescue(drive) }.buttonStyle(ActionButton()).disabled(model.job != nil || model.removingHelper)
+            }
             Text("If macOS offers to initialize it, choose Ignore. Initializing erases it.").foregroundStyle(Theme.secondary)
         }
     }
+}
+
+/// For a device whose rescue is open already.
+private struct OpenRescueButtons: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var rescue: RescueModel
+    let drive: DriveInfo
+    @State private var asks = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button("Show the Open Rescue") { model.startRescue(drive) }.buttonStyle(ActionButton())
+            Button("Start Over…") { asks = true }.controlSize(.large)
+                .help(rescue.isBusy ? "The open rescue is still working. Stop it first." : "Start a new rescue of this \(rescue.noun)")
+                .disabled(rescue.isBusy || model.job != nil || model.removingHelper)
+        }
+        .confirmationDialog(rescue.isDirect ? "Close the open rescue and start over?" : "Keep the open rescue?", isPresented: $asks) {
+            if rescue.isDirect {
+                Button("Close and Start Over") { startOver(keepingOpen: false) }
+            } else {
+                Button("Keep It Open") { startOver(keepingOpen: true) }
+                Button("Close It") { startOver(keepingOpen: false) }
+            }
+        } message: {
+            Text(rescue.isDirect ? "It reads the \(rescue.noun) directly, so it can’t stay open beside a new one. Files that you saved stay where they are."
+                 : "You can start over either way. Its copy stays on this Mac, and Settings lists the copies you keep.")
+        }
+    }
+
+    private func startOver(keepingOpen: Bool) { Task { await model.startOver(drive, keepingOpen: keepingOpen) } }
 }
 
 /// Why another device can't be read now.
@@ -243,6 +274,8 @@ struct CopyingView: View {
 }
 
 struct PausedView: View {
+    /// Other rescues matter here too.
+    @EnvironmentObject private var model: AppModel
     @ObservedObject var rescue: RescueModel
     let why: Copier.Ending
 
@@ -262,8 +295,8 @@ struct PausedView: View {
                 if let c = rescue.candidate, c.isCertain { Button("Go On Copying") { rescue.goOn(with: c.drive) }.controlSize(.large).padding(.top, 4) }
             }
         }
-        if let c = rescue.candidate, !c.isCertain, why == .gone {
-            Section(title: rescue.wasAway ? "Is this the same \(rescue.noun)?" : "Is it back already?") {
+        if let c = rescue.candidate, !c.isCertain {
+            Section(title: rescue.wasAway || why != .gone ? "Is this the same \(rescue.noun)?" : "Is it back already?") {
                 Paragraph("\(c.drive.title), \(c.drive.size), is connected. It has no serial number, so macsmart can’t tell whether it’s the same one.")
                 if area == nil {
                     Button("It’s the Same, Go On") { rescue.goOn(with: c.drive) }.buttonStyle(ActionButton()).padding(.top, 4)
@@ -294,6 +327,7 @@ struct PausedView: View {
 
     private var text: String {
         switch why {
+        case .gone where rescue.isSetAside: "There is a newer rescue of this \(rescue.noun), so this one doesn’t go on by itself. What was copied is kept."
         case .gone: "Unplug it, wait ten seconds and plug it back in. macsmart goes on where it stopped."
         case .noSpace: "What was copied is kept. Make some room, then go on."
         case .tooLarge: "Disks formatted as FAT32 stop at 4 GB. Close this rescue and start again with a copy in another place."

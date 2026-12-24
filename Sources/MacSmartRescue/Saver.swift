@@ -78,6 +78,14 @@ extension Rescue {
                 progress(draft.length)
             }
         }
+        var zeros = item.zeros
+        while zeros > 0 {
+            if cancelled() { throw SaveProblem.stopped }
+            let n = min(1 << 20, zeros)
+            try draft.append([UInt8](repeating: 0, count: Int(n)))
+            zeros -= n
+            progress(draft.length)
+        }
         try draft.finish(modified: item.date)
         var state = item.state
         if missing { state = .incomplete } else if state == .notRead {

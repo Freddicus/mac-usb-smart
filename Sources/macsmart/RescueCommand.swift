@@ -40,6 +40,8 @@ func cmdRescue(_ args: ArraySlice<String>) {
         label = "\(device.name) (\(disk.bsdName), \(Fmt.bytes(disk.sizeBytes)))"
         let known = CopyMap.Device(name: device.name, kind: device.kind.rawValue, key: device.mediumSerial)
         installSignalHandlers()
+        // A failing device can keep a read waiting for minutes. Hanging up ends that, and what was copied is kept.
+        cancellation.track { DispatchQueue.global().asyncAfter(deadline: .now() + 3) { s.close() } }
         if let copyPath {
             source = copyDevice(s, known, label, to: URL(fileURLWithPath: copyPath), tryingAgain: tryingAgain, target: target)
         } else {
@@ -100,7 +102,7 @@ func cmdRescue(_ args: ArraySlice<String>) {
         report.summary.unread = rescue.unread
     }
     print(json ? report.renderJSON() : report.render(list: folder == nil), terminator: json ? "\n" : "")
-    if report.saved?.ended?.problem == .gone || (direct && summary.unfinished && !cancellation.cancelled) {
+    if !cancellation.cancelled, report.saved?.ended?.problem == .gone || (direct && summary.unfinished) {
         status("The device stopped responding. Unplug it, wait ten seconds, plug it back in, and use --copy: a copy goes on where it stopped.")
     }
     leave(cancellation.cancelled ? 130 : report.exitCode)

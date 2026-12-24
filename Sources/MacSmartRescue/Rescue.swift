@@ -37,6 +37,8 @@ public struct RescueItem: Identifiable, Sendable {
     public var place: Place
     /// Where the file is was worked out, not read from a table.
     var guessed = false
+    /// That many bytes at its end were never written.
+    var zeros: UInt64 = 0
 
     public var isGood: Bool { state != .damaged && state != .incomplete }
 }
@@ -70,26 +72,55 @@ public final class Rescue: @unchecked Sendable {
     public let source: ByteSource
     /// Straight from a device, so that every read counts.
     public let isDirect: Bool
+    /// Straight from a device, whether it went away.
+    private let lookout: Lookout?
+    private let copy: DeviceCopy?
     private let lock = NSLock()
     private var nextID = 1
     private var camera: CameraCard?
 
     public init(_ source: ByteSource, direct: Bool = false) {
-        self.source = source
+        copy = source as? DeviceCopy
+        lookout = direct ? Lookout(source) : nil
+        self.source = lookout ?? source
         isDirect = direct
+    }
+
+    /// Whoever reads, wherever it was: what a device that went away didn't say must not pass for nothing.
+    private final class Lookout: ByteSource, @unchecked Sendable {
+        private let source: ByteSource
+        private let lock = NSLock()
+        private var lost = false
+        init(_ s: ByteSource) { source = s }
+        var size: UInt64 { source.size }
+        var isLost: Bool {
+            get { lock.withLock { lost } }
+            set { lock.withLock { lost = newValue } }
+        }
+        func has(_ range: Range<UInt64>) -> Bool? { source.has(range) }
+        func read(_ offset: UInt64, _ length: Int) -> Reading {
+            let r = source.read(offset, length)
+            if r == .gone { isLost = true }
+            return r
+        }
     }
 
     /// `found` gets the items as they turn up, in several goes. `byContent`: also looks at every sector that
     /// no complete file covers, which means reading almost everything.
     public func search(byContent: Bool, cancelled: @escaping () -> Bool = { false }, progress: (Stage) -> Void = { _ in }, found: ([RescueItem]) -> Void) -> Summary {
+        lookout?.isLost = false
         var out = look(byContent: byContent, cancelled: cancelled, progress: progress, found: found)
+        if lookout?.isLost == true {
+            out.unfinished = true
+            out.searchedByContent = false
+        }
         out.unread = unread
         return out
     }
 
     /// Of a copy, all that isn't in it. Straight from the device, only what failed: the rest just wasn't needed.
     public var unread: UInt64 {
-        guard let map = (source as? DeviceCopy)?.map else { return 0 }
+        guard let map = copy?.map else { return 0 }
         return isDirect ? map.unreadable.union(map.failed).total : map.size - min(map.size, map.done.total)
     }
 
@@ -235,7 +266,7 @@ public final class Rescue: @unchecked Sendable {
     }
 
     /// Looks at all of a file.
-    func examine(_ f: FoundFile) -> Examined { Rescue.examine(ExtentSource(source, f.extents), name: f.name, size: f.size, guessed: f.guessed, deleted: f.deleted, cut: f.cut, there: there(f.extents)) }
+    func examine(_ f: FoundFile) -> Examined { Rescue.examine(ExtentSource(source, f.extents, zeros: f.zeros), name: f.name, size: f.size, guessed: f.guessed, deleted: f.deleted, cut: f.cut, there: there(f.extents)) }
 
     private func there(_ extents: [Span]) -> Bool? {
         var all: Bool? = true
@@ -347,7 +378,7 @@ public final class Rescue: @unchecked Sendable {
 
     private func item(_ f: FoundFile, _ e: Examined?) -> RescueItem {
         RescueItem(id: newID(), kind: FileType.kind(ofName: f.name), name: f.name, folder: f.folder, date: e?.date ?? f.modified, size: f.size,
-                   state: e?.state ?? (f.cut ? .incomplete : .notRead), deleted: f.deleted, place: .file(f.extents), guessed: f.guessed)
+                   state: e?.state ?? (f.cut ? .incomplete : .notRead), deleted: f.deleted, place: .file(f.extents), guessed: f.guessed, zeros: f.zeros)
     }
 
     /// "2026-12-11 05.01.31", in local time, as Finder allows it in a name.

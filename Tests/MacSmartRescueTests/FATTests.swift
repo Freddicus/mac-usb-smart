@@ -225,14 +225,14 @@ struct MadeExFAT {
     mutating func put(_ at: Int, _ x: [UInt8]) { b.replaceSubrange(at..<at + x.count, with: x) }
     func at(_ c: Int) -> Int { MadeExFAT.heap + (c - 2) * 1024 }
     mutating func set(_ c: Int, _ v: Int) { put(MadeExFAT.table + c * 4, little(v, 4)) }
-    static func entry(_ name: String, folder: Bool = false, cluster: Int, size: Int, onePiece: Bool, deleted: Bool = false) -> [UInt8] {
+    static func entry(_ name: String, folder: Bool = false, cluster: Int, size: Int, valid: Int? = nil, onePiece: Bool, deleted: Bool = false) -> [UInt8] {
         var u = Array(name.utf16)
         let live: UInt8 = deleted ? 0 : 0x80, count = u.count
         while u.count % 15 != 0 { u.append(0) }
         let stamp = (36 << 9 | 8 << 5 | 20) << 16 | 14 << 11 | 3 << 5 | 6
         let more = UInt8(1 + u.count / 15), flags: UInt8 = onePiece ? 3 : 1
         var out = joined([0x05 | live, more, 0, 0], little(folder ? 0x10 : 0x20, 2), little(0, 2), little(stamp, 4), little(stamp, 4), [UInt8](repeating: 0, count: 16))
-        out += joined([0x40 | live, flags, 0, UInt8(count)], little(0, 4), little(size, 8), little(0, 4), little(cluster, 4), little(size, 8))
+        out += joined([0x40 | live, flags, 0, UInt8(count)], little(0, 4), little(valid ?? size, 8), little(0, 4), little(cluster, 4), little(size, 8))
         for i in stride(from: 0, to: u.count, by: 15) {
             let letters: [UInt8] = u[i..<i + 15].flatMap { little(Int($0), 2) }
             out += joined([0x41 | live, 0], letters)

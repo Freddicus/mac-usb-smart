@@ -43,6 +43,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **An image that isn't raw must be refused** (`PackedImage`), or it looks like an empty card. Files that were just saved are reopened with `asIs`: they may well be ZIPs.
 - **Only a complete file may hide what is inside it.** Anything doubtful can lie over whole files that were written there later.
 - **Never hold `DeviceCopy`'s state lock while asking the device.** A read can hang for minutes, and the app's main thread needs the state.
+- **Without a serial number, only the user can tell** whether a device is the one a copy is of. Ask before going on (`RescueModel.resume`), or two cards end up in one image.
 - **Test images are made in the tests.** Nothing from anyone's card goes in the repo, and that includes names, times and pictures.
 - **No GPL code** (PhotoRec, TestDisk). The camera format was worked out from a card; the design has it.
 - **To try the root part without root:** a debug build with `MACSMART_CHECK_IMAGE=diskN MACSMART_CHECK_SIZE=bytes`, for an image attached with `hdiutil attach -nomount -readonly -imagekey diskimage-class=CRawDiskImage FILE`.
@@ -58,8 +59,8 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **The helper starts the command in the caller's login session** (`launchctl asuser`). A system daemon belongs to no session, so macOS can't ask the user about removable volumes and just denies it. With it, macOS shows its usual prompt, once (verified 2026-12-23 on macOS 27.2). Another developer reports that Full Disk Access doesn't help a daemon (Apple Developer Forums thread 857720).
 - **The helper updates by build number.** `CFBundleVersion` differs in every build, and the app registers the helper again when the running one has another number.
 - **For a rescue,** the app makes a socket pair and passes one end to the helper as a `FileHandle`; the helper gives it to `macsmart serve` as standard input and output. `serve` ignores SIGINT, so such a job is stopped with SIGTERM.
-- **The demo's rescue screens** (`offer`, `choice`, `copying`, `gone`, `keeps`, `gallery`, `list`, `saved`, `direct`) need a card image in `MACSMART_IMAGE`. `swift Scripts/demo-card.swift .build/demo-card.img` draws one.
-- **Any number of rescues can be open, but only one reads a device** (`AppModel.reading`), because the helper does one job at a time. A rescue asks `mayRead` before it connects, touches no line but its own, and never opens a copy that another one has open (`isOpen`).
+- **The demo's rescue screens** (`offer`, `choice`, `copying`, `gone`, `keeps`, `gallery`, `list`, `saved`, `direct`, `again`) need a card image in `MACSMART_IMAGE`. `swift Scripts/demo-card.swift .build/demo-card.img` draws one.
+- **Any number of rescues can be open, but only one reads a device** (`AppModel.reading`), because the helper does one job at a time. A rescue asks `mayRead` before it connects, touches no line but its own, and never opens a copy that another one has open (`isOpen`). Of several rescues of one device, only the one that began last goes on by itself after a replug (`isSetAside`).
 - **Rescue copies** are listed in `Preferences.copies`. Only an image with our map beside it may be thrown away, and only into the Trash.
 - **Name overlay modules yourself** (`import _QuickLook_SwiftUI`). SwiftPM 6.1 doesn't find them.
 - **Progress comes from the command's messages on stderr** (`JobProgress`). When you reword one in `Sources/macsmart`, update `JobProgress` and its test.

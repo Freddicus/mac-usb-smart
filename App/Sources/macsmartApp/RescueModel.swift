@@ -75,7 +75,14 @@ import MacSmartRescue
     @Published private(set) var isLost = false
     /// It could not read some place, or went away.
     @Published private(set) var isFailing = false
-    @Published private(set) var candidate: Candidate?
+    @Published private(set) var candidate: Candidate? {
+        didSet {
+            // It was taken out, or swapped, while the question was on screen.
+            guard candidate != askedAbout else { return }
+            askedAbout = nil
+            asksWhetherSame = false
+        }
+    }
     /// Changes with each search: the numbers of the items start over.
     @Published private(set) var generation = 0
     private var searchesAll = false
@@ -111,6 +118,19 @@ import MacSmartRescue
     @Published private(set) var wasAway = false
     /// Also the places where the device dropped out before. Until the copy ends, or the user has enough.
     @Published private(set) var tryingAgain = false
+    /// Which of several came last: goes up each time that one begins to read.
+    private(set) var begun = 0
+    private static var lastBegun = 0
+    /// Whether the same device has a newer rescue open.
+    var hasNewer: () -> Bool = { false }
+    /// Then this one doesn't take the device by itself.
+    var isSetAside: Bool { hasNewer() }
+    /// Whether what is connected now is the same device as before. Only the user can tell.
+    @Published var asksWhetherSame = false
+    private var asksToTryAgain = false
+    private var askedAbout: Candidate?
+    /// Turning a direct rescue into a copy, which must not be cut off halfway.
+    private var making: Task<Void, Never>?
 
     init(_ drive: DriveInfo, reader: DriveReader, copies: RescueCopies, look: @escaping () -> [DriveInfo]) {
         self.drive = drive
@@ -212,7 +232,11 @@ import MacSmartRescue
 
     func chooseFolder(_ url: URL) { folder = url; wantsCopy = true }
 
-    func start() { if wantsCopy { startCopy() } else { startDirectly() } }
+    func start() {
+        // Plugged in again since the choice was offered, it has another disk number.
+        if phase == .choosing, let d = drive, let now = look().first(where: { $0.id == d.id && $0.serial == d.serial && $0.capacity == d.capacity }) { drive = now }
+        if wantsCopy { startCopy() } else { startDirectly() }
+    }
 
     /// Says why, if it can't be read now.
     private func helperIsFree() -> Bool {
@@ -289,13 +313,38 @@ import MacSmartRescue
         }
         copy = earlier.url
         isOurCopy = true
+        isNewest()
         showFiles()
     }
 
     private struct AlreadyOpen: LocalizedError { var errorDescription: String? { "another rescue has it open" } }
 
+    /// With the device that is connected now. Another one's data must not get into this copy, so it asks if it can't tell.
+    func resume(tryingAgain again: Bool = false) {
+        guard let c = candidate else { return }
+        asksToTryAgain = again
+        askedAbout = c
+        guard c.isCertain else { return asksWhetherSame = true }
+        itIsTheSame()
+    }
+
+    func itIsTheSame() {
+        asksWhetherSame = false
+        // The answer is about that one, and no other.
+        guard let c = candidate, c == askedAbout else { return }
+        askedAbout = nil
+        if asksToTryAgain { tryAgain(with: c.drive) } else { goOn(with: c.drive) }
+    }
+
+    private func isNewest() {
+        RescueModel.lastBegun += 1
+        begun = RescueModel.lastBegun
+    }
+
     private func begin() {
         phase = .connecting
+        isNewest()
+        asksWhetherSame = false
         onLink?(true)
         trouble = nil
         blocked = nil
@@ -454,7 +503,7 @@ import MacSmartRescue
         self.folder = folder
         let link = self.link
         begin()
-        Task {
+        making = Task {
             await endSearch()
             let url = RescueCopies.newURL(in: folder, name: drive?.name ?? name, size: ReportText.size(size)), old = source.url
             let moved: Result<DeviceCopy, Error> = await away {
@@ -469,6 +518,8 @@ import MacSmartRescue
                     }
                 }
             }
+            // First of all, or nobody would know about it.
+            if case .success = moved { copies.remember(url) }
             guard !isClosed else { return }
             switch moved {
             case .failure(let error):
@@ -483,7 +534,6 @@ import MacSmartRescue
                 isDirect = false
                 self.scratch = nil
                 try? FileManager.default.removeItem(at: scratch)
-                copies.remember(url)
                 if let link, !isLost { await fill(link) } else {
                     isLost = false
                     pause(.gone)
@@ -523,7 +573,7 @@ import MacSmartRescue
         guard phase == .paused(.gone) || isLost else { return }
         if candidate == nil { wasAway = true }
         // By itself only after it was plugged in again: a device that hasn't left would just fail once more.
-        if mayGoOn, wasAway, let c = candidate, c.isCertain, saving == nil, mayRead() {
+        if mayGoOn, wasAway, !isSetAside, let c = candidate, c.isCertain, saving == nil, mayRead() {
             wasAway = false
             goOn(with: c.drive)
         }
@@ -677,6 +727,7 @@ import MacSmartRescue
         searchFlag.set()
         if isLinking { reader.stopLinking() }
         hangUp()
+        await making?.value
         await previews?.close()
         let source = source
         await away { source?.close() }

@@ -520,16 +520,29 @@ import SwiftUI
         return c
     }
 
-    /// The rescue of this very device, if it is open. An image's rescue, or another card's, is none of its business.
+    /// The rescue of this very device, if it is open, and of several the one that began last. An image's rescue, or another card's, is none of its business.
     func openRescue(of drive: DriveInfo) -> RescueModel? {
         let its = rescues.filter { $0.phase != .choosing && $0.belongs(to: drive) }
-        return its.first { $0.id == reading } ?? its.first
+        return its.first { $0.id == reading } ?? its.max { $0.begun < $1.begun }
     }
 
     func startRescue(_ drive: DriveInfo) {
         if let open = openRescue(of: drive) { return selection = .rescue(open.id) }
-        guard canRescue(drive), job == nil, !removingHelper else { return }
+        offerRescue(drive)
+    }
+
+    private func offerRescue(_ drive: DriveInfo) {
+        guard canRescue(drive), job == nil, !removingHelper, !isQuitting else { return }
         show(RescueModel(drive, reader: reader, copies: copies) { [weak self] in self?.devices.groups().flatMap(\.drives) ?? [] })
+    }
+
+    /// A new rescue of a device that has one open. The copy of the old one stays on the Mac either way: a second
+    /// try can turn out worse than the first. Read directly, the old one can't stay open, because it holds the device.
+    func startOver(_ drive: DriveInfo, keepingOpen: Bool) async {
+        guard canRescue(drive), job == nil, !removingHelper, let old = openRescue(of: drive), !old.isBusy else { return }
+        // The new one comes first, or a third one that waits for the device could take it in between.
+        offerRescue(drive)
+        if !keepingOpen || old.isDirect { await closeRescue(old) }
     }
 
     /// From a copy that macsmart made, or any image of a disk.
@@ -598,6 +611,10 @@ import SwiftUI
         new.mayRead = { [weak self, weak new] in
             guard let self, let new else { return false }
             return !self.isQuitting && self.job == nil && !self.removingHelper && (self.reading == nil || self.reading == new.id)
+        }
+        new.hasNewer = { [weak self, weak new] in
+            guard let self, let new, let drive = new.drive else { return false }
+            return self.rescues.contains { $0 !== new && !$0.isClosed && ($0.phase == .choosing || $0.begun > new.begun) && $0.belongs(to: drive) }
         }
         new.isOpen = { [weak self] in self?.openRescue(from: $0) != nil }
         new.tell = { [weak self, id = new.id] title, body in

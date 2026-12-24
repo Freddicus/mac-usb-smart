@@ -2,6 +2,20 @@
 
 import Foundation
 
+private extension FoundFile {
+    /// The rest of its place was only set aside for it. What is there belonged to another file.
+    mutating func keepOnly(_ written: UInt64) {
+        var left = written, kept: [Span] = []
+        for e in extents where left > 0 {
+            kept.append(Span(offset: e.offset, length: min(e.length, left)))
+            left -= min(e.length, left)
+        }
+        extents = kept
+        cut = left > 0
+        zeros = cut ? 0 : size - written
+    }
+}
+
 enum ExFAT {
     struct Layout: Equatable {
         var table: UInt64, tableLength: UInt64
@@ -76,7 +90,7 @@ enum ExFAT {
                 let s = i + 32, gone = deleted || live == 0
                 var name: [UInt16] = []
                 for k in 2...more where b[i + k * 32] == 0x41 | live { for j in 0..<15 { name.append(UInt16(b.le16(i + k * 32 + 2 + j * 2))) } }
-                let isFolder = b.le16(i + 4) & 0x10 != 0, first = b.le32(s + 20), size = b.le64(s + 24)
+                let isFolder = b.le16(i + 4) & 0x10 != 0, first = b.le32(s + 20), size = b.le64(s + 24), written = b.le64(s + 8)
                 let inOnePiece = b[s + 1] & 2 != 0, stamp = b.le32(i + 12)
                 i += 32 * (more + 1)
                 name = Array(name.prefix(Int(b[s + 3])))
@@ -102,6 +116,7 @@ enum ExFAT {
                         (f.extents, f.cut) = clusters.run(first, length: size)
                         f.guessed = !inOnePiece || gone
                     }
+                    if written < size { f.keepOnly(written) }
                 }
                 out.append(f)
             }

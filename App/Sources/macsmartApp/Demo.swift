@@ -47,14 +47,14 @@ private extension DriveReport {
 /// Screens: healthy, unread, watch, failing, unknown, reading, testing, approval, privacy, error, empty, readings,
 /// and with a flash drive and two cards: stick, card, reader, checking, checked, damaged.
 /// "settings" is the Settings window, with the usual choices.
-/// Getting files off a card: offer, choice, copying, gone, keeps, gallery, list, saved, direct. They need MACSMART_IMAGE, a
+/// Getting files off a card: offer, choice, copying, gone, keeps, gallery, list, saved, direct, again. They need MACSMART_IMAGE, a
 /// made-up card from Scripts/demo-card.swift, and go through the same code as a real one.
 /// "unreadable" is a drive with a healthy report that a check couldn't read all of.
 @MainActor final class Demo: DeviceSource, DriveReader {
     let screen: String
     let fixtures: URL
     private static var settings: NSWindow?
-    private static let rescues = ["offer", "choice", "copying", "gone", "keeps", "gallery", "list", "saved", "direct"]
+    private static let rescues = ["offer", "choice", "copying", "gone", "keeps", "gallery", "list", "saved", "direct", "again"]
     private var isRescue: Bool { Demo.rescues.contains(screen) }
     private var image: URL { URL(fileURLWithPath: ProcessInfo.processInfo.environment["MACSMART_IMAGE"] ?? "") }
     /// The gallery is about what is on the image, and the other screens about a card as people have them.
@@ -203,6 +203,8 @@ private extension DriveReport {
                 }
             }
         }
+        // Back on the card's page, with its rescue open.
+        if screen == "again" { model.selection = .drive(drive.id) }
         guard ["list", "saved", "gallery"].contains(screen) else { return }
         Task {
             while rescue.summary == nil { try? await Task.sleep(nanoseconds: 50_000_000) }

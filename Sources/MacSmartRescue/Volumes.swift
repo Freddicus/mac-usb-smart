@@ -22,7 +22,8 @@ enum Partitions {
         for p in table(source) where !out.contains(where: { $0.span.range.overlaps(p.range) }) {
             out.append(FoundVolume(span: p, format: format(source, p.offset)))
         }
-        let whole = format(source, 0)
+        // The device may have been one volume before it was partitioned. That leaves traces outside the first sector.
+        let whole = format(source, 0, firstSectorOnly: out.contains { $0.format != .unknown })
         // A stick can be one volume without a table. What looks like its table is then part of the boot sector.
         if whole != .unknown || out.isEmpty { return [FoundVolume(span: Span(offset: 0, length: source.size), format: whole)] }
         return out
@@ -71,8 +72,9 @@ enum Partitions {
         return out
     }
 
-    static func format(_ source: ByteSource, _ at: UInt64) -> FoundVolume.Format {
-        let b = source.window(offset: at, length: 8192).bytes
+    static func format(_ source: ByteSource, _ at: UInt64, firstSectorOnly: Bool = false) -> FoundVolume.Format {
+        var b = source.window(offset: at, length: 8192).bytes
+        if firstSectorOnly { b.replaceSubrange(512..., with: [UInt8](repeating: 0, count: b.count - 512)) }
         if b.matches(512, "toob"), b.matches(1024, "rots") { return .camera }
         if b.matches(3, "-FVE-FS-") { return .bitLocker }
         if b.matches(0, "LUKS"), b[4] == 0xBA, b[5] == 0xBE { return .luks }
@@ -101,6 +103,8 @@ public struct FoundFile: Equatable, Sendable {
     public var guessed: Bool
     /// Its place reaches past the end of the device or the copy.
     public var cut: Bool
+    /// That many bytes at its end were never written, and count as zeros whatever is in their place.
+    public var zeros: UInt64 = 0
 }
 
 /// What FAT and exFAT have in common: clusters, chains of them, and limits for when it's all nonsense.

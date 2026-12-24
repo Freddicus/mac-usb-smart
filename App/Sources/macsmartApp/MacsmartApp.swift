@@ -192,46 +192,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Quitting in the middle of a job stops it, and waits until the volumes are back.
     @MainActor func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model = AppDelegate.model else { return .terminateNow }
-        guard let job = model.job else { return endRescues(of: model, sender) }
-        if job.progress.operation != .read {
+        guard model.job != nil || !model.rescues.isEmpty else { return .terminateNow }
+        let busy = model.rescues.filter(\.isBusy)
+        if let q = QuitQuestion.about(model.job?.progress.operation, volumes: model.job?.drive.volumeList, saving: busy.contains { $0.saving != nil }, copying: busy.contains { $0.saving == nil }) {
             let alert = NSAlert()
-            let check = job.progress.operation == .check
-            alert.messageText = check ? "Stop the check and quit?" : "Stop the self-test and quit?"
-            alert.informativeText = check ? "Stopping does no harm, but the check has to start over next time."
-                : "\(job.drive.volumeList ?? "The drive") comes back first. The drive isn’t harmed, but the test has to start over next time."
+            alert.messageText = q.title
+            alert.informativeText = q.text
             alert.addButton(withTitle: "Stop and Quit")
-            alert.addButton(withTitle: check ? "Keep Checking" : "Keep Testing")
+            alert.addButton(withTitle: q.goOn)
             guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
         }
         model.isQuitting = true
-        model.stop()
+        if model.job != nil { model.stop() }
         Task {
             while model.job != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            // Their temporary files go, and their copies stay.
             await model.closeRescues()
             Scratch.removeAll()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }
+}
 
-    /// Their temporary files go, and their copies stay.
-    @MainActor private func endRescues(of model: AppModel, _ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !model.rescues.isEmpty else { return .terminateNow }
-        let busy = model.rescues.filter(\.isBusy)
-        if !busy.isEmpty {
-            let alert = NSAlert(), saving = busy.contains { $0.saving != nil }, copying = busy.contains { $0.saving == nil }
-            alert.messageText = saving && copying ? "Stop saving and copying, and quit?" : saving ? "Stop saving and quit?" : "Stop copying and quit?"
-            alert.informativeText = [saving ? "The files that are saved already stay where they are." : nil,
-                                     copying ? "What was copied is kept, and you can go on with it later." : nil].compactMap { $0 }.joined(separator: " ")
-            alert.addButton(withTitle: "Stop and Quit")
-            alert.addButton(withTitle: saving && copying ? "Cancel" : saving ? "Keep Saving" : "Keep Copying")
-            guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+/// What quitting would cut off. nil: nothing that anybody would miss.
+struct QuitQuestion: Equatable {
+    var title: String, text: String
+    /// The other button.
+    var goOn: String
+
+    static func about(_ job: HelperRequest.Operation?, volumes: String? = nil, saving: Bool = false, copying: Bool = false) -> QuitQuestion? {
+        var ends: [(what: String, text: String, goOn: String)] = []
+        switch job {
+        case .check: ends.append(("the check", "Stopping does no harm, but the check has to start over next time.", "Keep Checking"))
+        case .shortTest, .extendedTest:
+            ends.append(("the self-test", "\(volumes ?? "The drive") comes back first. The drive isn’t harmed, but the test has to start over next time.", "Keep Testing"))
+        case .read, .serve, nil: break
         }
-        Task {
-            await model.closeRescues()
-            Scratch.removeAll()
-            sender.reply(toApplicationShouldTerminate: true)
-        }
-        return .terminateLater
+        if saving { ends.append(("saving", "The files that are saved already stay where they are.", "Keep Saving")) }
+        if copying { ends.append(("copying", "What was copied is kept, and you can go on with it later.", "Keep Copying")) }
+        guard let first = ends.first else { return nil }
+        let text = ends.map(\.text).joined(separator: " ")
+        guard ends.count > 1 else { return QuitQuestion(title: "Stop \(first.what) and quit?", text: text, goOn: first.goOn) }
+        let list = ends.dropLast().map(\.what).joined(separator: ", ") + " and " + ends.last!.what
+        return QuitQuestion(title: "Stop \(list), and quit?", text: text, goOn: "Cancel")
     }
 }

@@ -11,7 +11,7 @@ extension Rescue {
         let url = folder.appendingPathComponent(Rescue.clean(item.name))
         switch item.place {
         case .file(let extents):
-            let from = ExtentSource(source, extents), size = min(from.size, item.size), end = UInt64(8 << 20)
+            let from = ExtentSource(source, extents, zeros: item.zeros), size = min(from.size, item.size), end = UInt64(8 << 20)
             let file = try NewFile(url)
             defer { file.discard() }
             func copy(_ r: Range<UInt64>) throws {

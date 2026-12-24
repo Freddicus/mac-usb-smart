@@ -357,7 +357,20 @@ enum Zip {
         var at = 0, budget: UInt64 = 256 << 20, all = true
         for _ in 0..<count {
             guard c.matches(at, [0x50, 0x4B, 1, 2]), c.has(at, 46) else { return broken }
-            let flags = c.le16(at + 8), method = c.le16(at + 10), crc = c.le32(at + 16), packed = UInt64(c.le32(at + 20)), plain = UInt64(c.le32(at + 24)), place = UInt64(c.le32(at + 42))
+            let flags = c.le16(at + 8), method = c.le16(at + 10), crc = c.le32(at + 16), extra = at + 46 + c.le16(at + 28)
+            // The plain size, the packed one and the place. What doesn't fit is in a field of its own, in this order.
+            var numbers = [c.le32(at + 24), c.le32(at + 20), c.le32(at + 42)].map(UInt64.init)
+            if numbers.contains(UInt64(UInt32.max)) {
+                guard c.has(extra, c.le16(at + 30)), let long = longField(Array(c[extra..<extra + c.le16(at + 30)])) else { return FileCheck.Result(verdict: .unknown, length: total) }
+                var i = 0
+                for k in 0..<3 where numbers[k] == UInt64(UInt32.max) {
+                    guard long.has(i, 8) else { return FileCheck.Result(verdict: .unknown, length: total) }
+                    numbers[k] = long.le64(i)
+                    i += 8
+                }
+            }
+            let plain = numbers[0], packed = numbers[1], place = numbers[2]
+            guard packed <= start, place <= start else { return broken }
             at += 46 + c.le16(at + 28) + c.le16(at + 30) + c.le16(at + 32)
             let h = s.window(offset: place, length: 30).bytes
             guard h.matches(0, [0x50, 0x4B, 3, 4]) else { return broken }
@@ -394,24 +407,49 @@ enum Zip {
             let h = s.window(offset: at, length: 46).bytes
             if h.matches(0, [0x50, 0x4B, 3, 4]) {
                 let after = at + 30 + UInt64(h.le16(26)) + UInt64(h.le16(28))
-                if h.le16(6) & 8 != 0 && h.le32(18) == 0 {
-                    // The length comes after the data. Look for the mark there, with a sensible length in it.
+                let packed = h.le32(18)
+                if h.le16(6) & 8 != 0, packed == 0 || packed == .max {
+                    // The length comes after the data. Look for the mark there, with a sensible length in it. It has 4 bytes or 8,
+                    // and what comes next shows which.
                     var from = after, found: UInt64?
                     while found == nil, from < s.size, from - after < 512 << 20 {
-                        let b = s.window(offset: from, length: Int(min((1 << 20) + 16, s.size - from))).bytes
+                        let b = s.window(offset: from, length: Int(min((1 << 20) + 32, s.size - from))).bytes
                         var i = 0
                         while let k = b.firstIndex(of: [0x50, 0x4B, 7, 8], from: i) {
-                            if b.has(k, 16), UInt64(b.le32(k + 8)) == from + UInt64(k) - after { found = from + UInt64(k) + 16; break }
+                            let n = from + UInt64(k) - after
+                            func ends(_ length: Int) -> Bool { b.matches(k + length, [0x50, 0x4B, 3, 4]) || b.matches(k + length, [0x50, 0x4B, 1, 2]) }
+                            if UInt64(b.le32(k + 8)) == n, ends(16) { found = from + UInt64(k) + 16; break }
+                            if b.le64(k + 8) == n, ends(24) { found = from + UInt64(k) + 24; break }
                             i = k + 1
                         }
                         from += 1 << 20
                     }
                     guard let found else { return nil }
                     at = found
-                } else { at = after + UInt64(h.le32(18)) }
+                } else if packed == .max {
+                    // In front of a file it has both sizes, the plain one first.
+                    guard let long = longField(s.window(offset: after - UInt64(h.le16(28)), length: h.le16(28)).bytes), long.has(8, 8),
+                          case let n = long.le64(8), n <= s.size - min(s.size, after) else { return nil }
+                    at = after + n
+                } else { at = after + UInt64(packed) }
             } else if h.matches(0, [0x50, 0x4B, 1, 2]) {
                 at += 46 + UInt64(h.le16(28)) + UInt64(h.le16(30)) + UInt64(h.le16(32))
-            } else { return h.matches(0, [0x50, 0x4B, 5, 6]) ? at : nil }
+            } else if h.matches(0, [0x50, 0x4B, 6, 6]) {
+                // The long form of the end, and the note where it is. The usual one follows.
+                guard h.le64(4) < 1 << 20 else { return nil }
+                at += 12 + h.le64(4)
+            } else if h.matches(0, [0x50, 0x4B, 6, 7]) { at += 20 } else { return h.matches(0, [0x50, 0x4B, 5, 6]) ? at : nil }
+        }
+        return nil
+    }
+
+    /// The ZIP64 field, with numbers of 8 bytes.
+    private static func longField(_ extra: [UInt8]) -> [UInt8]? {
+        var i = 0
+        while extra.has(i, 4) {
+            let n = extra.le16(i + 2)
+            if extra.le16(i) == 1 { return extra.has(i + 4, n) ? Array(extra[(i + 4)..<(i + 4 + n)]) : nil }
+            i += 4 + n
         }
         return nil
     }
@@ -420,7 +458,7 @@ enum Zip {
 /// MP4, QuickTime, HEIC: boxes in boxes.
 enum ISOMedia {
     private struct Box { var name: String; var body: Range<UInt64> }
-    private static let outer: Set<String> = ["ftyp", "moov", "mdat", "free", "skip", "wide", "uuid", "meta", "pnot", "udta", "moof", "mfra", "sidx", "styp", "PICT", "inst", "thum", "junk", "idat", "camm"]
+    private static let outer: Set<String> = ["ftyp", "moov", "mdat", "free", "skip", "wide", "uuid", "meta", "pnot", "udta", "moof", "mfra", "sidx", "styp", "PICT", "inst", "thum", "junk", "idat", "camm", "prft", "emsg", "ssix", "pdin", "meco", "mere", "imda"]
 
     private static func box(_ s: ByteSource, _ at: UInt64, _ end: UInt64) -> Box? {
         guard at + 8 <= end else { return nil }
@@ -436,7 +474,13 @@ enum ISOMedia {
         var at: UInt64 = 0, moov: Range<UInt64>?, data = false, meta: Range<UInt64>?, isOpen = false
         while at + 8 <= s.size {
             let name = String(decoding: s.window(offset: at + 4, length: 4).bytes, as: UTF8.self)
-            guard outer.contains(name) else { break }
+            guard outer.contains(name) else {
+                // To be skipped, whatever it is. Without a known end it may as well be the start of something else.
+                guard endIsKnown, name.utf8.count == 4, name.utf8.allSatisfy({ $0 >= 0x20 && $0 < 0x7F }),
+                      s.window(offset: at, length: 4).bytes.contains(where: { $0 != 0 }), let b = box(s, at, s.size) else { break }
+                at = b.body.upperBound
+                continue
+            }
             guard let b = box(s, at, s.size) else { return .init(verdict: .broken, length: s.size) }
             // Without a size it reaches to the end of the file. The tables may say where that is.
             if !endIsKnown, name != "moov", s.window(offset: at, length: 4).bytes.allSatisfy({ $0 == 0 }) {
