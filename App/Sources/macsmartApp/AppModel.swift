@@ -513,9 +513,24 @@ import SwiftUI
         return c
     }
 
+    /// The rescue of this very device, if it is open. An image's rescue, or another card's, is none of its business.
+    func openRescue(of drive: DriveInfo) -> RescueModel? {
+        rescue.flatMap { $0.phase != .choosing && $0.belongs(to: drive) ? $0 : nil }
+    }
+
+    /// There is only one at a time, so another one has to be closed first.
     func startRescue(_ drive: DriveInfo) {
-        guard canRescue(drive), !isBusy else { return }
-        if let rescue, rescue.phase != .choosing { return selection = .rescue }
+        if openRescue(of: drive) != nil { return selection = .rescue }
+        guard canRescue(drive), job == nil, !removingHelper else { return }
+        if let rescue, rescue.phase != .choosing {
+            guard !rescue.isBusy else { return selection = .rescue }
+            guard confirmReplacing(rescue) else { return }
+            Task {
+                await closeRescue()
+                self.startRescue(drive)
+            }
+            return
+        }
         show(RescueModel(drive, reader: reader, copies: copies) { [weak self] in self?.devices.groups().flatMap(\.drives) ?? [] })
     }
 

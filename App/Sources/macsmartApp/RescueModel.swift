@@ -148,6 +148,17 @@ import MacSmartRescue
     var map: CopyMap? { source?.map }
     var free: UInt64? { RescueCopies.free(at: folder) }
 
+    /// By its serial number, where there is one. Without, by where it is plugged in.
+    func belongs(to d: DriveInfo) -> Bool {
+        let before = map?.device ?? drive.map(RescueModel.identity), size = map?.size ?? drive?.capacity ?? 0
+        guard let before else { return false }
+        switch CopyMap(device: before, size: size).compare(RescueModel.identity(d), size: d.capacity) {
+        case .same: return true
+        case .different: return false
+        case .unsure: return drive?.id == d.id
+        }
+    }
+
     /// nil while it is still searching.
     var situation: RescueText.Situation? {
         guard let summary, stage == nil else { return isLost ? .init(noun: noun, summary: .init(), isDirect: true, isLost: true) : nil }

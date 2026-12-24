@@ -539,3 +539,67 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     await b.until { b.rescue !== open && b.rescue.summary != nil }
     #expect(open.isClosed && b.rescue.copy == image)
 }
+
+@MainActor @Test func anImagesRescueIsNotTakenForTheCards() async throws {
+    let b = Bench(), image = b.folder.appendingPathComponent("another stick.img")
+    try FileManager.default.createDirectory(at: b.folder, withIntermediateDirectories: true)
+    guard case .data(let bytes) = Card.full().read(0, 8 << 20) else { return }
+    try Data(bytes).write(to: image)
+    b.model.rescue(from: image)
+    await b.until { b.rescue.summary != nil }
+    let open = b.rescue, drive = b.model.drives[0]
+    #expect(b.model.openRescue(of: drive) == nil)
+    // Starting one for the card asks about the other, and doesn't just show it.
+    var asked = 0
+    b.model.confirmReplacing = { _ in asked += 1; return false }
+    b.model.selection = .drive(drive.id)
+    b.model.startRescue(drive)
+    #expect(asked == 1 && b.rescue === open && b.model.selection == .drive(drive.id))
+    b.model.confirmReplacing = { _ in true }
+    b.model.startRescue(drive)
+    await b.until { b.rescue !== open }
+    #expect(open.isClosed && b.rescue.phase == .choosing && b.rescue.drive?.id == drive.id && b.model.selection == .rescue)
+}
+
+@MainActor @Test func theCardsOwnRescueIsShownAgain() async throws {
+    let b = Bench()
+    b.model.confirmReplacing = { _ in Issue.record("must not ask"); return false }
+    // Directly, it holds the helper all the time.
+    b.begin(copy: false)
+    await b.until { b.rescue.summary != nil }
+    let open = b.rescue, drive = b.model.drives[0]
+    #expect(b.model.openRescue(of: drive) === open)
+    b.model.selection = .drive(drive.id)
+    b.model.startRescue(drive)
+    #expect(b.rescue === open && b.model.selection == .rescue)
+    // Another card in the same slot isn't this one.
+    b.serial = 78
+    b.replug(as: 9)
+    #expect(b.model.openRescue(of: b.model.drives[0]) == nil)
+}
+
+@MainActor @Test func aCopyBelongsToTheCardItWasMadeFrom() async throws {
+    let b = Bench()
+    b.begin(copy: true)
+    await b.until { b.rescue.summary != nil }
+    let copy = b.rescue.copy!
+    await b.model.closeRescue()
+    b.model.rescue(from: copy)
+    await b.until { b.rescue.summary != nil }
+    #expect(b.model.openRescue(of: b.model.drives[0]) === b.rescue)
+}
+
+@MainActor @Test func aRescueThatIsWorkingIsNeverReplaced() async throws {
+    let b = Bench()
+    b.card.set(slow: true)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .copying }
+    let open = b.rescue
+    b.model.confirmReplacing = { _ in Issue.record("must not ask"); return true }
+    b.serial = 78
+    b.model.refresh()
+    b.model.startRescue(b.model.drives[0])
+    #expect(b.rescue === open && b.model.selection == .rescue)
+    b.card.set()
+    await b.until { b.rescue.summary != nil }
+}

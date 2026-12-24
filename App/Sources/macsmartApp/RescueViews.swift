@@ -30,14 +30,25 @@ struct RescueSection: View {
     }
 
     private var details: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button(model.rescue.map { $0.phase != .choosing } == true ? "Show the Open Rescue" : "Rescue Files…") {
-                if let r = model.rescue, r.phase != .choosing { model.selection = .rescue } else { model.startRescue(drive) }
-            }
-            .buttonStyle(ActionButton())
-            .disabled(model.isBusy && model.rescue == nil)
+        let own = model.openRescue(of: drive) != nil
+        return VStack(alignment: .leading, spacing: 10) {
+            Button(own ? "Show the Open Rescue" : "Rescue Files…") { model.startRescue(drive) }
+                .buttonStyle(ActionButton())
+                .disabled(!own && (model.job != nil || model.removingHelper))
+            if !own, let other = model.rescue, other.phase != .choosing { OtherRescueNote(rescue: other) }
             Text("If macOS offers to initialize it, choose Ignore. Initializing erases it.").foregroundStyle(Theme.secondary)
         }
+    }
+}
+
+/// On the page of a device, while the rescue of something else is open.
+struct OtherRescueNote: View {
+    @ObservedObject var rescue: RescueModel
+
+    var body: some View {
+        Text(rescue.isBusy ? "macsmart does one rescue at a time, and the one of “\(rescue.name)” is still working."
+             : "macsmart does one rescue at a time, so it asks to close the one of “\(rescue.name)” first.")
+            .foregroundStyle(Theme.secondary)
     }
 }
 
