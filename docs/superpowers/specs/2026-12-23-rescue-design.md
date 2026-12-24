@@ -194,14 +194,14 @@ Worked out by us from one card. No outside code or documents were used.
 - **Sector 2,** `stor`. Big-endian: slot size at byte 20 (128 MiB on this card), number of slots at 24, total bytes at 28 (8 bytes). The total equals the partition's size.
 - **From sector 3,** one `cinf` entry of 512 bytes per slot, until the tag stops. Byte 19 is the kind: 1 main, 2 low resolution, `0xFF` unused. Start and end times are at bytes 36 and 42: 6 bytes each, big-endian, milliseconds since 1970, UTC.
 - **Data:** entry *n* is slot *n* + 2, so entry 0 starts at 2 × the slot size. The slot count includes the first two, which hold the index.
-- **In a slot,** chunks of `h264` or `aac `: tag, length at 4 (4 bytes, big-endian), time at 8 (6 bytes), flags at 16, data from 20. `segm` is skipped as 512 bytes. After junk, go on at the next known tag.
+- **In a slot,** chunks of `h264` or `aac `: tag, length at 4 (4 bytes, big-endian), time at 8 (6 bytes), flags at 16, data from 20. `segm` is skipped as 512 bytes, and before each one the video is filled up to a whole sector. After junk, go on at the next known tag.
 - Video is H.264 with 4-byte lengths before each unit. Audio is AAC.
 - A gap of more than 2 seconds starts a new clip, so a slot can hold several.
 - An entry in use without times still gets searched. *(my call: two such entries exist, probably being written when the card came out)*
 
 Low-resolution clips are hidden by default, and a switch shows them. *(my call)*
 
-Clips are saved as MP4 without re-encoding, through AVFoundation. *(my call)*
+Clips are saved as MP4 without re-encoding. macsmart writes the file itself: Apple's writer waits forever for sound in a clip that has none. *(changed while building)*
 
 ### Previews
 

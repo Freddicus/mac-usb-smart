@@ -1,0 +1,77 @@
+// Writing a file that wasn't there before, and leaving nothing behind if it doesn't work out.
+
+import Darwin
+import Foundation
+
+public enum SaveProblem: Error, Equatable, CustomStringConvertible, LocalizedError {
+    case exists, diskFull, tooLarge, stopped
+    /// There is no whole picture to start from.
+    case noPicture
+    case system(String)
+    public var description: String {
+        switch self {
+        case .exists: return "a file with that name is already there"
+        case .diskFull: return "the disk is full"
+        case .tooLarge: return "that disk can't hold files this big"
+        case .stopped: return "stopped"
+        case .noPicture: return "it has no complete picture to start from"
+        case .system(let s): return s
+        }
+    }
+    public var errorDescription: String? { description }
+    static func current() -> SaveProblem {
+        switch errno {
+        case EEXIST: return .exists
+        case ENOSPC, EDQUOT: return .diskFull
+        case EFBIG: return .tooLarge
+        default: return .system(String(cString: strerror(errno)))
+        }
+    }
+}
+
+final class NewFile {
+    let url: URL
+    private var fd: Int32
+    private(set) var length: UInt64 = 0
+    private var buffer: [UInt8] = []
+
+    init(_ url: URL) throws {
+        self.url = url
+        fd = open(url.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
+        guard fd >= 0 else { throw SaveProblem.current() }
+    }
+    deinit { discard() }
+
+    func append<S: Sequence>(_ b: S) throws where S.Element == UInt8 {
+        let before = buffer.count
+        buffer += b
+        length += UInt64(buffer.count - before)
+        if buffer.count >= 1 << 20 { try flush() }
+    }
+    private func flush() throws {
+        errno = 0
+        guard writeAll(fd, buffer) else { throw SaveProblem.current() }
+        buffer.removeAll(keepingCapacity: true)
+    }
+    func overwrite(at offset: UInt64, _ b: [UInt8]) throws {
+        try flush()
+        guard pwrite(fd, b, b.count, off_t(offset)) == b.count else { throw SaveProblem.current() }
+    }
+    func finish(modified: Date?) throws {
+        try flush()
+        if let t = modified?.timeIntervalSince1970, t > 0, t < 8e9 {
+            var times = [timespec(tv_sec: Int(t), tv_nsec: 0), timespec(tv_sec: Int(t), tv_nsec: 0)]
+            futimens(fd, &times)
+        }
+        let ended = close(fd)
+        fd = -1
+        guard ended == 0 else { let p = SaveProblem.current(); unlink(url.path); throw p }
+    }
+    /// Removes it, unless it is finished.
+    func discard() {
+        guard fd >= 0 else { return }
+        close(fd)
+        fd = -1
+        unlink(url.path)
+    }
+}
