@@ -30,6 +30,12 @@ public final class Preferences: @unchecked Sendable {        // UserDefaults doe
         set { defaults.set(newValue as Any, forKey: "announces") }
     }
 
+    /// Copies of devices that rescues made. They can be anywhere, so their places are kept, not their contents.
+    public var copies: [URL] {
+        get { (defaults.stringArray(forKey: "copies") ?? []).map { URL(fileURLWithPath: $0) } }
+        set { defaults.set(newValue.map(\.path), forKey: "copies") }
+    }
+
     public var names: DriveDBChoice {
         get {
             switch defaults.string(forKey: "attributeNames") {

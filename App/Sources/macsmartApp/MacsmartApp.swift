@@ -43,6 +43,7 @@ struct MacsmartApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Open Saved Report…") { model.chooseFolder() }.keyboardShortcut("o")
+                Button("Rescue Files from a Copy…") { model.chooseCopy() }.keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("Show Report in Finder") { model.revealReport() }.disabled(!model.canReveal)
             }
             CommandMenu("Drive") { DriveCommands(model: model) }
@@ -56,15 +57,18 @@ struct DriveCommands: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        let drive = model.job == nil ? model.selectedDrive : nil
+        let drive = model.isBusy ? nil : model.selectedDrive
         Button("Read") { drive.map { model.start(.read, on: $0) } }
             .keyboardShortcut("r").disabled(!model.offersRead(drive))
         Button("Check That All of It Can Be Read") { drive.map { model.start(.check, on: $0) } }
             .keyboardShortcut("k").disabled(drive == nil)
         Button("Run Short Test") { drive.map { model.start(.shortTest, on: $0) } }.disabled(drive?.kind != .drive)
         Button("Run Extended Test…") { model.confirmingExtendedTest = true }.disabled(drive?.kind != .drive)
+        Button("Rescue Files…") { drive.map(model.startRescue) }.disabled(!model.canRescue(drive))
         Divider()
-        Button("Stop") { model.stop() }.keyboardShortcut(".").disabled(model.job == nil || model.job?.stopping == true)
+        let onRescue = model.selection == .rescue
+        Button("Stop") { if onRescue { model.rescue?.stop() } else { model.stop() } }
+            .keyboardShortcut(".").disabled(!onRescue && (model.job == nil || model.job?.stopping == true))
         Divider()
         if let drive = model.selectedDrive, let first = model.openable(drive).first {
             Button("Open \(first.name) in Finder") { model.openInFinder(first) }.keyboardShortcut("r", modifiers: [.command, .shift])
@@ -104,12 +108,14 @@ struct MainWindow: View {
     }
 
     private var title: String {
+        if model.selection == .rescue, let r = model.rescue { return r.name }
         if let r = model.selectedReport { return ReportText(r.report).model }
         return model.selectedDrive?.title ?? "macsmart"
     }
 
     private var subtitle: String {
-        model.selectedReport.map { "Read \($0.date.formatted(.relative(presentation: .named)))" } ?? ""
+        if model.selection == .rescue { return "Rescue" }
+        return model.selectedReport.map { "Read \($0.date.formatted(.relative(presentation: .named)))" } ?? ""
     }
 
     @ToolbarContentBuilder private var toolbar: some ToolbarContent {
@@ -126,7 +132,7 @@ struct MainWindow: View {
             if let drive = model.selectedDrive, model.selectedReport != nil {
                 Button { model.start(.read, on: drive) } label: { Label("Read Again", systemImage: "arrow.clockwise").labelStyle(.titleAndIcon) }
                     .help(drive.volumeList.map { "Unmounts \($0) for a few seconds" } ?? "Read this drive’s health data again")
-                    .disabled(model.job != nil)
+                    .disabled(model.isBusy)
             }
             if model.selectedReport != nil {
                 Button { model.readings = model.selectedReport } label: { Label("Readings", systemImage: "list.bullet.rectangle").labelStyle(.titleAndIcon) }
@@ -164,7 +170,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Quitting in the middle of a job stops it, and waits until the volumes are back.
     @MainActor func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model = AppDelegate.model, let job = model.job else { return .terminateNow }
+        guard let model = AppDelegate.model else { return .terminateNow }
+        guard let job = model.job else { return endRescue(of: model, sender) }
         if job.progress.operation != .read {
             let alert = NSAlert()
             let check = job.progress.operation == .check
@@ -178,6 +185,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.stop()
         Task {
             while model.job != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+            await model.closeRescue()
+            Scratch.removeAll()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    /// Its temporary files go, and its copy stays.
+    @MainActor private func endRescue(of model: AppModel, _ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let rescue = model.rescue else { return .terminateNow }
+        if rescue.isBusy {
+            let alert = NSAlert(), saving = rescue.saving != nil
+            alert.messageText = saving ? "Stop saving and quit?" : "Stop copying and quit?"
+            alert.informativeText = saving ? "The files that are saved already stay where they are." : "What was copied is kept, and you can go on with it later."
+            alert.addButton(withTitle: "Stop and Quit")
+            alert.addButton(withTitle: saving ? "Keep Saving" : "Keep Copying")
+            guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
+        }
+        Task {
+            await model.closeRescue()
+            Scratch.removeAll()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

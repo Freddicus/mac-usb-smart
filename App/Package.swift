@@ -17,6 +17,7 @@ let package = Package(
             "AppCore",
             .product(name: "MacSmartCore", package: "mac-usb-smart"),
             .product(name: "MacSmartDevices", package: "mac-usb-smart"),
+            .product(name: "MacSmartRescue", package: "mac-usb-smart"),
         ]),
         // Runs as root, on request, and only starts the bundled `macsmart` command.
         .executableTarget(name: "macsmartHelper", dependencies: ["AppCore"], linkerSettings: [.linkedFramework("Security")]),

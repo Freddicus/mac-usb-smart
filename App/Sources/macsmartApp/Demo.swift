@@ -2,6 +2,7 @@ import AppCore
 import AppKit
 import MacSmartCore
 import MacSmartDevices
+import MacSmartRescue
 import SwiftUI
 
 extension AppModel {
@@ -9,6 +10,7 @@ extension AppModel {
         #if DEBUG
         if let demo = Demo.fromEnvironment() { return demo.model() }
         #endif
+        Scratch.cleanUp()
         let model = AppModel(devices: USBDevices(), reader: HelperClient(), store: Preferences().store)
         // Notifications only work, and don't crash, in a real app bundle.
         if Bundle.main.bundleIdentifier != nil {
@@ -45,12 +47,22 @@ private extension DriveReport {
 /// Screens: healthy, unread, watch, failing, unknown, reading, testing, approval, privacy, error, empty, readings,
 /// and with a flash drive and two cards: stick, card, reader, checking, checked, damaged.
 /// "settings" is the Settings window, with the usual choices.
+/// Getting files off a card: offer, choice, copying, gone, gallery, list, saved, direct. They need MACSMART_IMAGE, a
+/// made-up card from Scripts/demo-card.swift, and go through the same code as a real one.
 /// "unreadable" is a drive with a healthy report that a check couldn't read all of.
 @MainActor final class Demo: DeviceSource, DriveReader {
     let screen: String
     let fixtures: URL
     private static var settings: NSWindow?
-    private var hasMedia: Bool { ["stick", "card", "reader", "checking", "checkingcard", "checked", "damaged"].contains(screen) }
+    private static let rescues = ["offer", "choice", "copying", "gone", "gallery", "list", "saved", "direct"]
+    private var isRescue: Bool { Demo.rescues.contains(screen) }
+    private var image: URL { URL(fileURLWithPath: ProcessInfo.processInfo.environment["MACSMART_IMAGE"] ?? "") }
+    /// The gallery is about what is on the image, and the other screens about a card as people have them.
+    private var cardSize: UInt64 {
+        guard !["offer", "choice", "copying", "gone"].contains(screen), let size = try? FileManager.default.attributesOfItem(atPath: image.path)[.size] as? UInt64 else { return 7_948_206_080 }
+        return size
+    }
+    private var hasMedia: Bool { isRescue || ["stick", "card", "reader", "checking", "checkingcard", "checked", "damaged"].contains(screen) }
     var state: HelperState { screen == "approval" ? .needsApproval : screen == "unread" ? .notInstalled : .ready }
 
     static func fromEnvironment() -> Demo? {
@@ -136,16 +148,20 @@ private extension DriveReport {
             if ["reading", "error", "approval", "privacy"].contains(screen) { model.start(.read, on: drive) }
             if screen == "testing" { model.start(.extendedTest, on: drive) }
         }
-        let kind: DeviceKind = screen == "card" || screen == "checkingcard" ? .builtInCard : screen == "reader" ? .card : .flashDrive
+        model.mountTime = 0
+        model.copiesFolder = store.directory.appendingPathComponent("Copies")
+        let kind: DeviceKind = isRescue ? .card : screen == "card" || screen == "checkingcard" ? .builtInCard : screen == "reader" ? .card : .flashDrive
         if hasMedia, let drive = model.drives.first(where: { $0.kind == kind }) {
             model.selection = .drive(drive.id)
             if screen.hasPrefix("checking") { model.start(.check, on: drive) }
+            if isRescue, screen != "offer" { rescue(drive, model) }
         }
         if let look = ProcessInfo.processInfo.environment["MACSMART_LOOK"] {
             DispatchQueue.main.async { NSApp.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua) }
         }
         if screen == "readings" { DispatchQueue.main.asyncAfter(deadline: .now() + 1) { model.readings = model.selectedReport } }
         if screen == "settings" {
+            keepCopy(model)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
                 NSApp.windows.forEach { $0.orderOut(nil) }
                 let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView().environmentObject(model)))
@@ -160,6 +176,51 @@ private extension DriveReport {
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { Demo.savePicture(to: path); exit(0) }
         }
         return model
+    }
+
+    /// A copy for the list in Settings, half done.
+    private func keepCopy(_ model: AppModel) {
+        guard let folder = model.copiesFolder else { return }
+        let url = folder.appendingPathComponent("Card in USB 3.0 Card Reader 7.9 GB.img"), pretend = Pretend(size: 7_948_206_080, image: nil, goes: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard let copy = try? DeviceCopy.create(at: url, device: .init(name: "Card in USB 3.0 Card Reader", kind: "card", key: nil), size: pretend.size) else { return }
+        _ = copy.fill(from: pretend)
+        copy.close()
+        model.copies.remember(url)
+    }
+
+    private func rescue(_ drive: DriveInfo, _ model: AppModel) {
+        model.startRescue(drive)
+        guard let rescue = model.rescue, screen != "choice" else { return }
+        rescue.wantsCopy = screen != "direct"
+        rescue.start()
+        guard ["list", "saved", "gallery"].contains(screen) else { return }
+        Task {
+            while rescue.summary == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
+            rescue.selected = Set(rescue.visible.prefix(7).suffix(4).map(\.id))
+            if screen == "list" { rescue.asList[.photo] = true }
+            if screen == "saved" {
+                let folder = model.store.directory.appendingPathComponent("Rescued")
+                try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                rescue.save(rescue.all, to: folder)
+            }
+        }
+    }
+
+    /// A card's bytes: from the image, or none of interest, and then it gets slow or goes away.
+    private final class Pretend: ByteSource {
+        let size: UInt64
+        private let image: DeviceCopy?, goes: Bool
+        init(size: UInt64, image: DeviceCopy?, goes: Bool) { self.size = size; self.image = image; self.goes = goes }
+        func read(_ offset: UInt64, _ length: Int) -> Reading {
+            if let image { return image.read(offset, length) }
+            if offset == 1 << 30 { return .unreadable }
+            if offset > size / 100 * 38 {
+                if goes { return .gone }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            return .data([UInt8](repeating: 0, count: length))
+        }
     }
 
     private static func resize() {
@@ -201,7 +262,7 @@ private extension DriveReport {
                 AdapterInfo(product: "SD card slot", vendorID: 0, productID: 0, serial: "", locationID: 0, disks: disks(5, 63_864_569_856), kind: .builtInCard, card: card),
                 AdapterInfo(product: "Flash Drive", vendorID: 0x1234, productID: 0x5678, serial: "", locationID: 6,
                             disks: disks(6, 64_160_000_000, errors: screen == "damaged" ? 7 : 0), kind: .flashDrive, vendor: "Example", linkSpeed: 5_000_000_000),
-                AdapterInfo(product: "USB 3.0 Card Reader", vendorID: 0x1234, productID: 0x9abc, serial: "", locationID: 7, disks: disks(7, 31_400_000_000), kind: .card, linkSpeed: 5_000_000_000),
+                AdapterInfo(product: "USB 3.0 Card Reader", vendorID: 0x1234, productID: 0x9abc, serial: "", locationID: 7, disks: disks(7, isRescue ? cardSize : 31_400_000_000), kind: .card, linkSpeed: 5_000_000_000),
             ]
             return DriveList.groups(adapters: media, mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/"), "disk5s1": MountedVolume(name: "CAMERA", path: "/"), "disk6s1": MountedVolume(name: "Travel", path: "/")])
         }
@@ -212,6 +273,11 @@ private extension DriveReport {
     func remove() async throws {}
     func openApprovalSettings() {}
     func stop() {}
+    func stopLinking() {}
+    func link(disk: UInt16) async -> LinkReply {
+        let real = !["copying", "gone"].contains(screen)
+        return .open(DeviceLink(source: Pretend(size: cardSize, image: real ? try? DeviceCopy.open(image) : nil, goes: screen == "gone")) {})
+    }
     func run(_ request: HelperRequest, progress: @escaping @MainActor (String) -> Void) async -> HelperReply {
         if request.operation == .check {
             progress("Reading all of Example Flash Drive (disk6, 64.2 GB).")

@@ -1,11 +1,24 @@
 // Talks to the root helper: registers it, runs one job at a time, passes on its progress.
 
 import AppCore
+import Darwin
 import Foundation
+import MacSmartRescue
 import Security
 import ServiceManagement
 
 enum HelperState: Equatable { case ready, needsApproval, notInstalled }
+
+/// A line to a disk: `close` ends the root process at the other end.
+struct DeviceLink {
+    let source: ByteSource
+    let close: () -> Void
+}
+enum LinkReply {
+    case open(DeviceLink)
+    case denied, stopped
+    case failed(String)
+}
 
 /// What reads drives. The real one is the helper; the demo one makes screenshots possible.
 @MainActor protocol DriveReader: AnyObject {
@@ -16,11 +29,19 @@ enum HelperState: Equatable { case ready, needsApproval, notInstalled }
     func openApprovalSettings()
     func run(_ request: HelperRequest, progress: @escaping @MainActor (String) -> Void) async -> HelperReply
     func stop()
+    /// For a rescue: the disk's bytes, until the link is closed. Nothing else can run meanwhile.
+    func link(disk: UInt16) async -> LinkReply
+    /// Gives up on a link that isn't there yet.
+    func stopLinking()
 }
 
 @MainActor final class HelperClient: DriveReader {
     private let service = SMAppService.daemon(plistName: HelperNames.propertyList)
     private var connection: NSXPCConnection?
+    private var stopped = false
+    private var linksOpen = 0
+    private var waitingLine: Int32?
+    private var stoppedLine = false
 
     var state: HelperState {
         switch service.status {
@@ -75,6 +96,9 @@ enum HelperState: Equatable { case ready, needsApproval, notInstalled }
     }
 
     func run(_ request: HelperRequest, progress: @escaping @MainActor (String) -> Void) async -> HelperReply {
+        stopped = false
+        await lastLinkToEnd()
+        guard !stopped else { return HelperReply(outcome: .stopped) }
         let c = connect(listener: Listener(progress))
         connection = c
         defer { connection = nil; c.invalidate() }
@@ -88,7 +112,63 @@ enum HelperState: Equatable { case ready, needsApproval, notInstalled }
             ?? HelperReply(outcome: .failed, message: "macsmart lost contact with its helper. If a volume is missing, unplug the adapter and plug it back in.")
     }
 
-    func stop() { (connection?.remoteObjectProxyWithErrorHandler { _ in } as? HelperService)?.stop() }
+    /// The app's end of a line to `macsmart serve`, which hands out the disk's bytes.
+    func link(disk: UInt16) async -> LinkReply {
+        await lastLinkToEnd()
+        var ends: [Int32] = [0, 0]
+        guard let message = try? HelperRequest(serveDisk: disk).encoded(), socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0 else {
+            return .failed("macsmart couldn’t open a line to its helper.")
+        }
+        for e in ends { _ = fcntl(e, F_SETFD, FD_CLOEXEC) }
+        let mine = ends[0], theirs = FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)
+        // For `stop`, while there is only somebody waiting at the other one.
+        let handle = dup(mine)
+        waitingLine = handle
+        stoppedLine = false
+        defer { waitingLine = nil; close(handle) }
+        let c = connect(listener: nil)
+        linksOpen += 1
+        let ended = Task { () -> HelperReply? in
+            let data: Data? = await withCheckedContinuation { continuation in
+                let once = Once(continuation)
+                let helper = c.remoteObjectProxyWithErrorHandler { _ in once.resume(nil) } as? HelperService
+                if let helper { helper.serve(message, over: theirs) { once.resume($0) } } else { once.resume(nil) }
+                // The helper has one of its own by now, and must be the only one, or nobody would notice its end.
+                try? theirs.close()
+            }
+            c.invalidate()
+            self.linksOpen -= 1
+            return data.flatMap { try? HelperReply(decoding: $0) }
+        }
+        // The first time, this takes until the user has answered macOS's question.
+        let source: ServedSource? = await withCheckedContinuation { continuation in
+            Thread.detachNewThread { continuation.resume(returning: ServedSource(fileDescriptor: mine)) }
+        }
+        if let source { return .open(DeviceLink(source: source) { source.close() }) }
+        if stoppedLine { c.invalidate(); return .stopped }
+        guard let reply = await ended.value else { return .failed("macsmart lost contact with its helper.") }
+        switch reply.outcome {
+        case .denied: return .denied
+        case .stopped: return .stopped
+        case .failed, .report: return .failed(ReportText.sentence(reply.message ?? "the reading part ended unexpectedly"))
+        }
+    }
+
+    /// The helper does one thing at a time, and needs a moment after a line is closed.
+    private func lastLinkToEnd() async {
+        for _ in 0..<50 where linksOpen > 0 { try? await Task.sleep(nanoseconds: 100_000_000) }
+    }
+
+    func stopLinking() {
+        guard let line = waitingLine else { return }
+        stoppedLine = true
+        shutdown(line, SHUT_RDWR)
+    }
+
+    func stop() {
+        stopped = true
+        (connection?.remoteObjectProxyWithErrorHandler { _ in } as? HelperService)?.stop()
+    }
 
     private func connect(listener: Listener?) -> NSXPCConnection {
         let c = NSXPCConnection(machServiceName: HelperNames.service, options: .privileged)

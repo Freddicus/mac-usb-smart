@@ -5,7 +5,7 @@ import MacSmartDevices
 import SwiftUI
 
 @MainActor final class AppModel: ObservableObject {
-    enum Selection: Hashable { case drive(UInt64), saved(URL) }
+    enum Selection: Hashable { case drive(UInt64), saved(URL), rescue }
 
     struct Job {
         let drive: DriveInfo
@@ -41,6 +41,15 @@ import SwiftUI
     @Published private(set) var troubles: [UInt64: Trouble] = [:]
     @Published private(set) var helper = HelperState.notInstalled
     @Published private(set) var blocked: Blocked?
+    /// Getting files off something that won't mount. One at a time.
+    @Published private(set) var rescue: RescueModel?
+    /// It has a line to its device, and the helper does one thing at a time.
+    @Published private(set) var rescueReads = false
+    /// Nothing else can be read now.
+    var isBusy: Bool { job != nil || rescueReads || removingHelper }
+    /// When each device was first seen. macOS needs a moment to mount what has just been plugged in.
+    private var seen: [UInt64: Date] = [:]
+    var mountTime: TimeInterval = 6
     /// The report whose readings are open. It stays open when the drive is unplugged.
     @Published var readings: SavedReport?
     @Published var confirmingExtendedTest = false
@@ -74,6 +83,8 @@ import SwiftUI
         saved = store.all()
         checks = store.checks()
         refresh()
+        // Whatever was there before macsmart had its time.
+        seen = seen.mapValues { _ in .distantPast }
         devices.watch { [weak self] in self?.refresh() }
     }
 
@@ -98,7 +109,7 @@ import SwiftUI
         switch selection {
         case .drive: selectedDrive.flatMap(latest)
         case .saved(let url): (opened + saved).first { $0.folder == url }
-        case nil: nil
+        case .rescue, nil: nil
         }
     }
 
@@ -174,7 +185,10 @@ import SwiftUI
             let missing = drives.filter { r.drives.contains($0.id) && !present.contains($0.id) }
             let elsewhere = Set(now.flatMap(\.drives).compactMap(\.key))
             let moved = missing.contains { $0.key.map(elsewhere.contains) ?? false }
-            if missing.isEmpty || moved || Date() >= r.until { returning = nil }
+            if missing.isEmpty || moved || Date() >= r.until {
+                returning = nil
+                for id in r.drives { seen[id] = nil }            // their volumes may take a little longer
+            }
         }
         // Drives we took, or that aren't all back yet, stay as they were. The others come and go.
         let held = (job?.away ?? []).union(returning?.drives ?? [])
@@ -190,6 +204,15 @@ import SwiftUI
             present = Set(now.flatMap(\.drives).map(\.id))
         }
         groups = now
+        let unknown = present.subtracting(seen.keys)
+        seen = seen.filter { present.contains($0.key) }
+        for id in unknown { seen[id] = Date() }
+        if !unknown.isEmpty {
+            Task { [weak self, mountTime] in
+                try? await Task.sleep(nanoseconds: UInt64(mountTime * 1e9) + 1_000_000)
+                self?.objectWillChange.send()
+            }
+        }
         here = here.filter { present.contains($0.key) }
         checksHere = checksHere.filter { present.contains($0.key) }
         troubles = troubles.filter { present.contains($0.key) }
@@ -197,14 +220,16 @@ import SwiftUI
         switch selection {
         case .drive(let id) where present.contains(id): break
         case .saved(let url) where (opened + saved).contains(where: { $0.folder == url }): break
+        case .rescue where rescue != nil: break
         default: selection = drives.first.map { .drive($0.id) } ?? absent.first.map { .saved($0.folder) }
         }
+        rescue?.devicesChanged()
     }
 
     // MARK: Reading
 
     func start(_ operation: HelperRequest.Operation, on drive: DriveInfo) {
-        guard job == nil, !removingHelper else { return }
+        guard !isBusy else { return }
         troubles[drive.id] = nil
         blocked = nil
         let away = operation == .check ? [] : Set(groups.first { $0.drives.contains(drive) }?.drives.map(\.id) ?? [drive.id])
@@ -267,7 +292,10 @@ import SwiftUI
     /// The user clicked a notification.
     func show(_ subject: Subject) {
         openMainWindow?()
-        let about = subject.drive
+        guard let about = subject.drive else {
+            if rescue != nil { selection = .rescue }
+            return
+        }
         func related(_ d: DriveInfo) -> Bool { d.key.flatMap { k in about.key.map { DriveList.sameDevice(k, $0) } } ?? false }
         // Something else can be in its place by now, and it can be in another.
         let same = drives.filter(related)
@@ -397,7 +425,7 @@ import SwiftUI
 
     /// Turns the helper off. The next read asks for it again.
     func removeHelper() async throws {
-        guard job == nil, !removingHelper else { return }
+        guard !isBusy else { return }
         removingHelper = true                            // a read that starts now would lose its helper halfway
         defer { removingHelper = false; refresh() }
         try await reader.remove()
@@ -465,6 +493,89 @@ import SwiftUI
         saved = store.all()
         checks = store.checks()
         refresh()
+    }
+
+    // MARK: Rescue
+
+    /// Something that macOS hasn't mounted, though it had the time. A set's member never mounts by itself.
+    func canRescue(_ drive: DriveInfo?) -> Bool {
+        guard let drive, drive.mounts.isEmpty, !drive.inRAIDSet, drive.capacity > 0, !drive.disk.isEmpty, job?.away.contains(drive.id) != true,
+              returning?.drives.contains(drive.id) != true, let since = seen[drive.id] else { return false }
+        return Date().timeIntervalSince(since) >= mountTime
+    }
+
+    /// Where copies go, unless the user chooses another place.
+    var copiesFolder: URL?
+    var copies: RescueCopies {
+        var c = RescueCopies(preferences: preferences)
+        if let copiesFolder { c.usualFolder = copiesFolder }
+        return c
+    }
+
+    func startRescue(_ drive: DriveInfo) {
+        guard canRescue(drive), !isBusy else { return }
+        if let rescue, rescue.phase != .choosing { return selection = .rescue }
+        show(RescueModel(drive, reader: reader, copies: copies) { [weak self] in self?.devices.groups().flatMap(\.drives) ?? [] })
+    }
+
+    /// From a copy that macsmart made, or any image of a disk.
+    func rescue(from copy: URL) {
+        if let rescue {
+            guard rescue.copy != copy, !rescue.isBusy else { return selection = .rescue }
+            Task {
+                await closeRescue()
+                self.rescue(from: copy)
+            }
+            return
+        }
+        do {
+            show(try RescueModel(copy: copy, reader: reader, copies: copies) { [weak self] in self?.devices.groups().flatMap(\.drives) ?? [] })
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "“\(copy.lastPathComponent)” can’t be opened"
+            alert.informativeText = ReportText.sentence(error.localizedDescription)
+            alert.runModal()
+        }
+    }
+
+    func chooseCopy() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a copy of a card or drive, like the .img files that macsmart makes."
+        panel.prompt = "Open"
+        if panel.runModal() == .OK, let url = panel.url { rescue(from: url) }
+    }
+
+    private func show(_ new: RescueModel) {
+        new.onLink = { [weak self, weak new] on in
+            guard let self, let new, self.rescue === new || self.rescue == nil else { return }
+            if self.rescueReads != on { self.rescueReads = on }
+            if on, self.preferences.announces { self.notifier?.prepare() }
+        }
+        new.tell = { [weak self] title, body in
+            guard let self, self.preferences.announces else { return }
+            self.notifier?.tell(Notice(title: title, body: body), about: Subject(drive: nil))
+        }
+        rescue = new
+        selection = .rescue
+    }
+
+    /// Stops whatever it is doing. The copy stays, unless the user has no use for it any more.
+    func closeRescue(discardingCopy: Bool = false) async {
+        guard let old = rescue else { return }
+        await old.close()
+        guard rescue === old else { return }
+        var problem: Error?
+        if discardingCopy { do { try old.discardCopy() } catch { problem = error } }
+        rescue = nil
+        rescueReads = false
+        if selection == .rescue { selection = old.drive.flatMap { d in drives.first { $0.id == d.id } }.map { .drive($0.id) } }
+        refresh()
+        if let problem {
+            let alert = NSAlert()
+            alert.messageText = "The copy couldn’t be moved to the Trash"
+            alert.informativeText = problem.localizedDescription
+            alert.runModal()
+        }
     }
 
     // MARK: Volumes

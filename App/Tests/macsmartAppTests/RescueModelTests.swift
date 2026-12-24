@@ -1,0 +1,351 @@
+import AppCore
+import Foundation
+import MacSmartCore
+import MacSmartDevices
+import MacSmartRescue
+import Testing
+@testable import macsmartApp
+
+// A rescue from the click to the files, with a stand-in for the helper and the card.
+
+/// A card's bytes. Reading certain places makes it fail or disappear.
+private final class Card: ByteSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private let bytes: [UInt8]
+    private var fatal: Range<UInt64>?, bad: Range<UInt64>?, gone = false, slow = false
+    private(set) var reads: [Range<UInt64>] = []
+    init(_ b: [UInt8]) { bytes = b }
+    var size: UInt64 { UInt64(bytes.count) }
+    func set(fatal: Range<UInt64>? = nil, bad: Range<UInt64>? = nil, slow: Bool = false) { lock.withLock { self.fatal = fatal; self.bad = bad; self.slow = slow } }
+    func replug() { lock.withLock { gone = false } }
+    var count: Int { lock.withLock { reads.count } }
+    func read(_ offset: UInt64, _ length: Int) -> Reading {
+        if lock.withLock({ slow }) { Thread.sleep(forTimeInterval: 0.02) }
+        return lock.withLock {
+            let r = offset..<offset + UInt64(length)
+            reads.append(r)
+            if let f = fatal, f.overlaps(r) { gone = true }
+            if gone { return .gone }
+            if let b = bad, b.overlaps(r) { return .unreadable }
+            return .data(Array(bytes[Int(offset)..<Int(offset) + length]))
+        }
+    }
+
+    /// Text files without a file system would not be found, so these are PNG pictures: a start, chunks and an end.
+    static func picture(_ seed: UInt8) -> [UInt8] {
+        func chunk(_ type: String, _ d: [UInt8]) -> [UInt8] {
+            var crc: UInt32 = 0xFFFF_FFFF
+            for b in Array(type.utf8) + d { crc ^= UInt32(b); for _ in 0..<8 { crc = crc & 1 == 1 ? crc >> 1 ^ 0xEDB8_8320 : crc >> 1 } }
+            crc = ~crc
+            func be(_ v: UInt32) -> [UInt8] { [24, 16, 8, 0].map { UInt8(truncatingIfNeeded: v >> $0) } }
+            return be(UInt32(d.count)) + Array(type.utf8) + d + be(crc)
+        }
+        return [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] + chunk("IHDR", [0, 0, 0, 8, 0, 0, 0, 8, 8, 0, 0, 0, 0])
+            + chunk("IDAT", (0..<3000).map { UInt8(truncatingIfNeeded: $0 &* 31) &+ seed }) + chunk("IEND", [])
+    }
+    /// 8 MiB, with a picture in each.
+    static func full() -> Card {
+        var b = [UInt8](repeating: 0, count: 8 << 20)
+        for i in 0..<8 { let p = picture(UInt8(i)); b.replaceSubrange((i << 20) + 4096..<(i << 20) + 4096 + p.count, with: p) }
+        return Card(b)
+    }
+}
+
+@MainActor private final class Bench: DeviceSource, DriveReader {
+    let card = Card.full()
+    var state = HelperState.ready
+    var reply: LinkReply?
+    var links = 0, open = 0
+    var requests: [UInt16] = []
+    var present = true, serial: UInt32? = 77, mounted = false, number = 5
+    var changed: (@MainActor () -> Void)?
+    let folder: URL
+    let defaults: MemoryDefaults
+    var model: AppModel!
+
+    init() {
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-bench-\(UUID().uuidString)")
+        defaults = MemoryDefaults()
+        let store = ReportStore(directory: folder.appendingPathComponent("Reports"))
+        model = AppModel(devices: self, reader: self, store: store, preferences: Preferences(defaults: defaults), usualStore: store)
+        model.mountTime = 0
+        model.copiesFolder = folder.appendingPathComponent("Copies")
+    }
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    func groups() -> [DriveGroup] {
+        guard present else { return [] }
+        let a = AdapterInfo(product: "SD card slot", vendorID: 0, productID: 0, serial: "", locationID: 0, disks: [
+            DiskInfo(bsdName: "disk\(number)", content: "", isWhole: true, isVirtual: false, sizeBytes: card.size),
+            DiskInfo(bsdName: "disk\(number)s1", content: "", isWhole: false, isVirtual: false),
+        ], kind: .builtInCard, card: CardInfo(makerID: 3, product: "X", type: "SDHC", made: nil, serial: serial, speedClass: nil, speedMode: nil, locked: false))
+        return DriveList.groups(adapters: [a], mounted: mounted ? ["disk\(number)s1": MountedVolume(name: "V", path: "/Volumes/V")] : [:])
+    }
+    func watch(_ changed: @escaping @MainActor () -> Void) { self.changed = changed }
+    func install() async throws {}
+    func remove() async throws {}
+    func openApprovalSettings() {}
+    func run(_ request: HelperRequest, progress: @escaping @MainActor (String) -> Void) async -> HelperReply { HelperReply(outcome: .stopped) }
+    func stop() {}
+    func stopLinking() {}
+    func link(disk: UInt16) async -> LinkReply {
+        requests.append(disk)
+        if let reply { return reply }
+        links += 1
+        open += 1
+        let count = Counter { [weak self] in DispatchQueue.main.async { self?.open -= 1 } }
+        return .open(DeviceLink(source: card) { count.once() })
+    }
+
+    func replug(as n: Int) { present = false; changed?(); card.replug(); number = n; present = true; changed?() }
+    func until(_ what: () -> Bool, _ line: Int = #line) async {
+        for _ in 0..<800 where !what() { try? await Task.sleep(nanoseconds: 10_000_000) }
+        #expect(what(), "timed out, line \(line)")
+    }
+    var rescue: RescueModel { model.rescue! }
+    func begin(copy: Bool) {
+        model.startRescue(model.drives[0])
+        rescue.wantsCopy = copy
+        rescue.start()
+    }
+    func target() throws -> URL {
+        let u = folder.appendingPathComponent("Rescued-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+}
+/// Like the real link, it can be closed more than once.
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var body: (() -> Void)?
+    init(_ b: @escaping () -> Void) { body = b }
+    func once() { let b: (() -> Void)? = lock.withLock { defer { body = nil }; return body }; b?() }
+}
+private final class MemoryDefaults: UserDefaults {
+    private var values: [String: Any] = [:]
+    override func object(forKey key: String) -> Any? { values[key] }
+    override func string(forKey key: String) -> String? { values[key] as? String }
+    override func stringArray(forKey key: String) -> [String]? { values[key] as? [String] }
+    override func set(_ value: Any?, forKey key: String) { values[key] = value }
+    override func removeObject(forKey key: String) { values[key] = nil }
+}
+private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOfDirectory(atPath: u.path)) ?? []).sorted() }
+
+@MainActor @Test func onlyWhatIsNotMountedCanBeRescued() async {
+    let b = Bench()
+    #expect(b.model.canRescue(b.model.drives[0]))
+    b.mounted = true
+    b.model.refresh()
+    #expect(!b.model.canRescue(b.model.drives[0]))
+    // What was just plugged in may only need a moment.
+    b.present = false; b.model.refresh()
+    b.model.mountTime = 60
+    b.mounted = false; b.present = true; b.model.refresh()
+    #expect(!b.model.canRescue(b.model.drives[0]))
+}
+
+@MainActor @Test func aCopyIsMadeAndSearchedAndItsFilesAreSaved() async throws {
+    let b = Bench()
+    b.begin(copy: true)
+    #expect(b.model.selection == .rescue && b.model.isBusy)
+    await b.until { b.rescue.summary != nil }
+    #expect(b.requests == [5] && b.rescue.items.count == 8 && b.rescue.items.allSatisfy { $0.state == .complete })
+    #expect(b.rescue.summary?.unread == 0 && b.rescue.phase == .gallery)
+    // The device is free again as soon as the copy is there.
+    await b.until { b.open == 0 }
+    #expect(!b.model.isBusy)
+    let reads = b.card.count
+    let to = try b.target()
+    b.rescue.selected = Set(b.rescue.visible.prefix(3).map(\.id))
+    b.rescue.save(b.rescue.selection, to: to)
+    await b.until { b.rescue.saved != nil }
+    #expect(b.rescue.saved?.result.saved.count == 3 && b.card.count == reads)
+    #expect(files(to.appendingPathComponent("Without a Name")).count == 3)
+    // The copy stays until the user has no use for it.
+    let copy = try #require(b.rescue.copy)
+    #expect(b.model.copies.all().map(\.url.path) == [copy.path] && b.model.copies.all()[0].map.isComplete)
+    await b.model.closeRescue()
+    #expect(b.model.rescue == nil && b.model.selection == .drive(b.model.drives[0].id) && FileManager.default.fileExists(atPath: copy.path))
+    var gone: [String] = []
+    try b.model.copies.discard(copy) { gone.append($0.lastPathComponent); try FileManager.default.removeItem(at: $0) }
+    #expect(gone == [copy.lastPathComponent, copy.lastPathComponent + ".macsmart"] && b.model.copies.all().isEmpty)
+}
+
+@MainActor @Test func aCardThatDisappearsIsGoneOnWithWhenItIsBack() async throws {
+    let b = Bench()
+    b.card.set(fatal: (3 << 20)..<(3 << 20) + 512)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .paused(.gone) }
+    #expect(b.rescue.map?.done.total == 3 << 20)
+    // It is still listed, but trying at once would only fail again.
+    b.changed?()
+    #expect(b.rescue.phase == .paused(.gone) && b.links == 1)
+    b.card.set()
+    b.replug(as: 9)
+    await b.until { b.rescue.summary != nil }
+    #expect(b.requests == [5, 9] && b.rescue.items.count == 8 && b.rescue.summary?.unread == 0)
+    // Nothing that was read before was read again.
+    #expect(b.card.reads.filter { $0.lowerBound < 3 << 20 }.count == 3)
+}
+
+@MainActor @Test func withoutASerialNumberTheUserDecides() async {
+    let b = Bench()
+    b.serial = nil
+    b.model.refresh()
+    b.card.set(fatal: (3 << 20)..<(3 << 20) + 512)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .paused(.gone) }
+    b.card.set()
+    b.replug(as: 9)
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    #expect(b.links == 1 && b.rescue.candidate?.isCertain == false)
+    // Meanwhile, there is what we have.
+    b.rescue.showFiles()
+    await b.until { b.rescue.summary != nil }
+    #expect(b.rescue.items.count == 3 && b.rescue.summary?.unread == 5 << 20)
+    let s = b.rescue.situation!
+    #expect(RescueText.notices(s).first?.action == .goOn)
+    b.rescue.goOn(with: b.rescue.candidate!.drive)
+    await b.until { b.rescue.phase == .gallery && b.rescue.summary != nil && b.rescue.items.count == 8 }
+}
+
+@MainActor @Test func anotherCardIsNotTakenForTheSame() async {
+    let b = Bench()
+    b.card.set(fatal: (3 << 20)..<(3 << 20) + 512)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .paused(.gone) }
+    b.card.set()
+    b.serial = 78
+    b.replug(as: 9)
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    #expect(b.links == 1 && b.rescue.candidate == nil && b.rescue.phase == .paused(.gone))
+}
+
+@MainActor @Test func aStoppedCopyIsKeptAndGoneOnWithLater() async throws {
+    let b = Bench()
+    b.card.set(slow: true)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .copying && b.card.count > 1 }
+    b.rescue.stop()
+    await b.until { b.rescue.phase == .paused(.stopped) }
+    await b.model.closeRescue()
+    await b.until { b.open == 0 }
+    b.card.set()
+    let first = b.card.reads.filter { $0.lowerBound == 0 }.count
+    b.model.startRescue(b.model.drives[0])
+    let earlier = try #require(b.rescue.earlier.first)
+    #expect(!earlier.map.isComplete)
+    b.rescue.goOn(with: b.model.drives[0], copy: earlier)
+    await b.until { b.rescue.summary != nil }
+    #expect(b.rescue.items.count == 8 && b.card.reads.filter { $0.lowerBound == 0 }.count == first)
+    #expect(b.model.copies.all().count == 1)
+}
+
+@MainActor @Test func readDirectlyNothingIsCopiedAndACopyCanStillBeMade() async throws {
+    let b = Bench()
+    b.begin(copy: false)
+    await b.until { b.rescue.summary != nil }
+    // There's no file system on it, so without a search there is nothing to show, and it says so.
+    #expect(b.rescue.items.isEmpty && b.open == 1 && b.model.isBusy)
+    let s = b.rescue.situation!
+    #expect(RescueText.nothing(s).title == "No files so far" && RescueText.notices(s).contains { $0.action == .searchAll })
+    b.rescue.searchEverything()
+    await b.until { b.rescue.summary != nil }
+    #expect(b.rescue.items.count == 8 && b.model.copies.all().isEmpty)
+    let reads = b.card.count
+    let place = b.folder.appendingPathComponent("Elsewhere")
+    b.rescue.makeCopy(in: place)
+    await b.until { b.rescue.phase == .gallery && !b.rescue.isDirect && b.rescue.summary != nil }
+    #expect(b.rescue.items.count == 8 && files(place).count == 2)
+    // All of it had been read by then.
+    #expect(b.card.count == reads)
+    await b.until { b.open == 0 }
+}
+
+@MainActor @Test func aCardThatDisappearsWhileItIsReadDirectlyIsWaitedFor() async throws {
+    let b = Bench()
+    b.card.set(fatal: (5 << 20)..<(6 << 20))
+    b.begin(copy: false)
+    await b.until { b.rescue.summary != nil }
+    b.rescue.searchEverything()
+    await b.until { b.rescue.isLost && b.rescue.summary != nil }
+    #expect(b.rescue.summary?.unfinished == true && RescueText.notices(b.rescue.situation!).first?.title == "The memory card stopped responding")
+    b.card.set()
+    b.replug(as: 6)
+    await b.until { !b.rescue.isLost && b.rescue.summary?.unfinished == false }
+    #expect(b.rescue.items.count == 8)
+}
+
+@MainActor @Test func aRefusalLeadsBackToTheChoice() async {
+    let b = Bench()
+    b.reply = .denied
+    b.begin(copy: true)
+    await b.until { b.rescue.blocked == .privacy }
+    #expect(b.rescue.phase == .choosing && !b.model.isBusy)
+    b.reply = .failed("could not open disk5")
+    b.rescue.dismissBlocked()
+    b.rescue.start()
+    await b.until { b.rescue.trouble != nil }
+    #expect(b.rescue.trouble?.text == "Could not open disk5" && b.rescue.phase == .choosing)
+    b.reply = nil
+    b.state = .needsApproval
+    b.rescue.start()
+    await b.until { b.rescue.blocked == .approval }
+    // Another card has that number by now.
+    b.state = .ready
+    b.rescue.dismissBlocked()
+    b.serial = 80
+    b.rescue.start()
+    await b.until { b.rescue.trouble?.title == "That didn’t work" }
+    await b.until { b.open == 0 }
+    #expect(b.model.copies.all().isEmpty)
+}
+
+@MainActor @Test func anImageCanBeOpenedWithoutADevice() async throws {
+    let b = Bench()
+    b.present = false
+    b.model.refresh()
+    let image = b.folder.appendingPathComponent("card.img")
+    try FileManager.default.createDirectory(at: b.folder, withIntermediateDirectories: true)
+    guard case .data(let all) = Card.full().read(0, 8 << 20) else { return }
+    try Data(all).write(to: image)
+    b.model.rescue(from: image)
+    await b.until { b.rescue.summary != nil }
+    #expect(b.rescue.items.count == 8 && !b.rescue.isOurCopy && b.links == 0)
+    // Somebody else's file is never thrown away.
+    #expect(throws: (any Error).self) { try b.model.copies.discard(image) { _ in Issue.record("must not be touched") } }
+    #expect(files(b.folder) == ["card.img"])
+}
+
+@MainActor @Test func aPictureIsMadeOutsideOfTheApp() async throws {
+    let b = Bench()
+    b.begin(copy: true)
+    await b.until { b.rescue.summary != nil }
+    let url = try await RescuePreviews(Rescue(DeviceCopy.open(b.rescue.copy!)), folder: b.target()).file(of: b.rescue.items[0])
+    #expect(try Data(contentsOf: url) == Data(Card.picture(0)))
+}
+
+@Test func emptyIsOnlySaidOfWhatWasSearchedToTheEnd() {
+    var sum = Rescue.Summary(searchedByContent: true)
+    func s(_ change: (inout RescueText.Situation) -> Void = { _ in }) -> RescueText.Situation { var s = RescueText.Situation(noun: "memory card", summary: sum, isEmpty: true); change(&s); return s }
+    #expect(RescueText.nothing(s()).title == "No files found" && RescueText.notices(s()).isEmpty)
+    for change in [{ (s: inout RescueText.Situation) in s.isLost = true }, { $0.summary.unread = 512 }, { $0.summary.unfinished = true }, { $0.summary.searchedByContent = false }, { $0.summary.emptyRecordings = [Date()] }] {
+        #expect(RescueText.nothing(s(change)).text.contains("don’t erase it"))
+        #expect(RescueText.notices(s(change)).first?.isWarning == true)
+    }
+    sum.unread = 4 << 20
+    #expect(RescueText.notices(s { $0.canGoOn = true }).first?.action == .goOn)
+    #expect(RescueText.notices(s { $0.isDirect = true }).first?.action == .makeCopy)
+}
+
+@Test func aCopyGetsANameOfItsOwn() throws {
+    let d = FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-test-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: d) }
+    let day = Date(timeIntervalSince1970: 1_800_000_000)
+    let one = RescueCopies.newURL(in: d, name: "../USB: Stick", size: "8 GB", date: day)
+    #expect(one.deletingLastPathComponent().path == d.path && one.lastPathComponent.hasSuffix(" 8 GB, 2027-01-15.img"))
+    try Data().write(to: one)
+    #expect(RescueCopies.newURL(in: d, name: "../USB: Stick", size: "8 GB", date: day).lastPathComponent.hasSuffix("2027-01-15 2.img"))
+    #expect(RescueCopies.fits(10, free: 5_000_000_010) && !RescueCopies.fits(11, free: 5_000_000_010) && !RescueCopies.fits(1, free: nil))
+}

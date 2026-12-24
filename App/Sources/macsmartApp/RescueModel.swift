@@ -1,0 +1,695 @@
+// One rescue, from the choice how to read a card to the files on the Mac. Only the reading is done by a root
+// process, at the other end of a `DeviceLink`; all else happens here, with the user's own rights.
+
+import AppCore
+import AppKit
+import MacSmartCore
+import MacSmartDevices
+import MacSmartRescue
+
+@MainActor final class RescueModel: ObservableObject {
+    enum Phase: Equatable {
+        case choosing
+        /// Waiting for the helper, or for the user's answer to macOS's question.
+        case connecting
+        case copying
+        /// The copy isn't complete, and nothing runs.
+        case paused(Copier.Ending)
+        case gallery
+    }
+    enum Shown: String, CaseIterable { case all, good, bad, deleted }
+    struct Saving: Equatable {
+        var done = 0, count: Int
+        var bytes: UInt64 = 0
+        let total: UInt64
+        let folder: URL
+        var stopping = false
+    }
+    struct Saved {
+        let result: Rescue.SaveResult
+        let folder: URL
+        /// What it didn't get to.
+        let left: [RescueItem]
+        var bad: Int { result.saved.filter { $0.state == .damaged || $0.state == .incomplete }.count }
+    }
+    /// A device that may be the one we lost, or the one that a copy is of.
+    struct Candidate: Equatable {
+        var drive: DriveInfo
+        /// Its serial number says so. Otherwise the user has to.
+        var isCertain: Bool
+    }
+
+    let name: String
+    let kind: DeviceKind
+    /// What it reads from now, or read from. nil for a copy that was opened without its device.
+    @Published private(set) var drive: DriveInfo?
+    let size: UInt64
+
+    @Published private(set) var phase = Phase.choosing
+    @Published private(set) var blocked: AppModel.Blocked.Why?
+    @Published var trouble: AppModel.Trouble?
+    @Published private(set) var isDirect = false
+    /// The user's choice on the first screen.
+    @Published var wantsCopy = true
+    @Published private(set) var folder: URL
+    @Published private(set) var stopping = false
+
+    @Published private(set) var progress: Copier.Progress?
+    private(set) var started = Date()
+    private var doneBefore: UInt64 = 0
+
+    @Published private(set) var items: [RescueItem] = []
+    @Published private(set) var visible: [RescueItem] = []
+    @Published private(set) var stage: Rescue.Stage?
+    @Published private(set) var summary: Rescue.Summary?
+    @Published var selected = Set<Int>()
+    @Published private(set) var tab = FileKind.photo { didSet { if tab != oldValue { selected = []; arrange() } } }
+    @Published var shown = Shown.all { didSet { arrange() } }
+    @Published var lowResolution = false { didSet { arrange() } }
+    @Published var asList: [FileKind: Bool] = [.other: true]
+
+    @Published private(set) var saving: Saving?
+    @Published private(set) var saved: Saved?
+    /// The device went away while it was being read directly.
+    @Published private(set) var isLost = false
+    /// It could not read some place, or went away.
+    @Published private(set) var isFailing = false
+    @Published private(set) var candidate: Candidate?
+    /// Changes with each search: the numbers of the items start over.
+    @Published private(set) var generation = 0
+    private var searchesAll = false
+    /// Until then, the first one that isn't empty is shown.
+    private var tabWasChosen = false
+    @Published private(set) var opening: Int?
+    @Published var looking: URL?
+    @Published private(set) var copy: URL?
+    /// Made by a rescue, so there are notes beside it, and it may be thrown away when it isn't needed.
+    @Published private(set) var isOurCopy = false
+
+    let copies: RescueCopies
+    private let reader: DriveReader
+    /// What is connected now.
+    private let look: () -> [DriveInfo]
+    var tell: ((String, String) -> Void)?
+    /// It holds the helper, so nothing else can be read.
+    var onLink: ((Bool) -> Void)?
+
+    private let work = DispatchQueue(label: "macsmart.rescue", qos: .userInitiated)
+    private var link: DeviceLink? { didSet { onLink?(link != nil || phase == .connecting) } }
+    private var source: DeviceCopy?
+    private var rescue: Rescue?
+    private var previews: RescuePreviews?
+    private var scratch: URL?
+    private var flag = Flag(), searchFlag = Flag()
+    private(set) var isClosed = false
+    /// Since the device was lost: it was seen to be gone.
+    @Published private(set) var wasAway = false
+
+    init(_ drive: DriveInfo, reader: DriveReader, copies: RescueCopies, look: @escaping () -> [DriveInfo]) {
+        self.drive = drive
+        self.reader = reader
+        self.copies = copies
+        self.look = look
+        name = drive.title
+        kind = drive.kind
+        size = drive.capacity
+        folder = copies.usualFolder
+        wantsCopy = RescueCopies.fits(size, free: RescueCopies.free(at: folder))
+    }
+
+    /// A copy from earlier, or any other image of a disk.
+    init(copy url: URL, reader: DriveReader, copies: RescueCopies, look: @escaping () -> [DriveInfo]) throws {
+        let source = try DeviceCopy.open(url)
+        self.source = source
+        self.reader = reader
+        self.copies = copies
+        self.look = look
+        let map = source.map
+        name = map.device.name
+        kind = DeviceKind(rawValue: map.device.kind) ?? .drive
+        size = map.size
+        folder = url.deletingLastPathComponent()
+        copy = url
+        isOurCopy = FileManager.default.fileExists(atPath: DeviceCopy.mapURL(for: url).path)
+        phase = .gallery
+        findDevice()
+        search()
+    }
+
+    // MARK: What to say
+
+    var noun: String { kind.noun }
+    var hasDevice: Bool { link != nil }
+    /// Quitting would cut something off.
+    var isBusy: Bool { phase == .copying || phase == .connecting || saving != nil }
+    var isSearching: Bool { stage != nil }
+    var map: CopyMap? { source?.map }
+    var free: UInt64? { RescueCopies.free(at: folder) }
+
+    /// nil while it is still searching.
+    var situation: RescueText.Situation? {
+        guard let summary, stage == nil else { return isLost ? .init(noun: noun, summary: .init(), isDirect: true, isLost: true) : nil }
+        return .init(noun: noun, summary: summary, isEmpty: items.isEmpty, isDirect: isDirect, isLost: isLost, isFailing: isFailing, canGoOn: candidate != nil)
+    }
+
+    /// Copies of this very device, or of one just like it.
+    var earlier: [RescueCopy] {
+        guard let drive else { return [] }
+        return copies.all().filter { $0.map.compare(RescueModel.identity(drive), size: drive.capacity) != .different }
+    }
+
+    static func identity(_ d: DriveInfo) -> CopyMap.Device { CopyMap.Device(name: d.name, kind: d.kind.rawValue, key: d.serial) }
+
+    /// Seconds, once there is enough to go by.
+    func timeLeft(at now: Date) -> Double? {
+        guard let p = progress, !p.retrying, p.done > doneBefore else { return nil }
+        let elapsed = now.timeIntervalSince(started), new = Double(p.done - doneBefore)
+        guard elapsed >= 10, new > Double(p.size) / 100 || elapsed > 60 else { return nil }
+        return elapsed / new * Double(p.size - min(p.size, p.done))
+    }
+
+    func count(_ k: FileKind) -> Int { items.lazy.filter { $0.kind == k && (self.lowResolution || !$0.lowResolution) }.count }
+    var hiddenClips: Int { lowResolution ? 0 : items.lazy.filter(\.lowResolution).count }
+    var hasLowResolution: Bool { items.contains(where: \.lowResolution) }
+    var all: [RescueItem] { items.filter { lowResolution || !$0.lowResolution } }
+    var selection: [RescueItem] { visible.filter { selected.contains($0.id) } }
+
+    private func arrange() {
+        visible = items.filter { i in
+            guard i.kind == tab, lowResolution || !i.lowResolution else { return false }
+            switch shown {
+            case .all: return true
+            case .good: return i.isGood
+            case .bad: return !i.isGood
+            case .deleted: return i.deleted
+            }
+        }
+        // As they were taken. The list has an order of its own.
+        visible.sort { a, b in (a.date ?? .distantFuture, a.name) < (b.date ?? .distantFuture, b.name) }
+        // What can't be seen must not be saved by surprise.
+        if !selected.isEmpty { selected.formIntersection(visible.map(\.id)) }
+    }
+
+    // MARK: Reading
+
+    func chooseFolder(_ url: URL) { folder = url; wantsCopy = true }
+
+    func start() { if wantsCopy { startCopy() } else { startDirectly() } }
+
+    private func startCopy() {
+        guard let drive, phase == .choosing else { return }
+        begin()
+        Task {
+            guard let link = await connect(drive) else { return give(back: .choosing) }
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let url = RescueCopies.newURL(in: folder, name: drive.name, size: ReportText.size(size))
+                source = try DeviceCopy.create(at: url, device: RescueModel.identity(drive), size: size)
+                copy = url
+                isOurCopy = true
+                copies.remember(url)
+            } catch {
+                hangUp()
+                trouble = .init(title: "The copy couldn’t be started", text: error.localizedDescription)
+                return give(back: .choosing)
+            }
+            await fill(link)
+        }
+    }
+
+    /// Goes on with a copy, from this rescue or an earlier one.
+    func goOn(with drive: DriveInfo, copy earlier: RescueCopy? = nil) {
+        let before = phase
+        guard !isBusy, link == nil || isDirect else { return }
+        begin()
+        self.drive = drive
+        candidate = nil
+        Task {
+            guard let link = await connect(drive) else { return give(back: before) }
+            if isDirect { return await reconnect(link) }
+            await endSearch()
+            if let earlier {
+                do { source = try DeviceCopy.open(earlier.url) } catch {
+                    hangUp()
+                    trouble = .init(title: "That copy can’t be used", text: ReportText.sentence(error.localizedDescription))
+                    return give(back: before)
+                }
+                copy = earlier.url
+                folder = earlier.url.deletingLastPathComponent()
+                isOurCopy = true
+            }
+            await fill(link)
+        }
+    }
+
+    /// An earlier copy with nothing left to read.
+    func use(_ earlier: RescueCopy) {
+        guard phase == .choosing else { return }
+        do { source = try DeviceCopy.open(earlier.url) } catch {
+            return trouble = .init(title: "That copy can’t be used", text: ReportText.sentence(error.localizedDescription))
+        }
+        copy = earlier.url
+        isOurCopy = true
+        showFiles()
+    }
+
+    private func begin() {
+        phase = .connecting
+        onLink?(true)
+        trouble = nil
+        blocked = nil
+        stopping = false
+        saved = nil
+        flag = Flag()
+    }
+
+    private func give(back phase: Phase) {
+        guard !isClosed else { return }
+        self.phase = phase
+        stopping = false
+        if phase == .gallery, summary == nil { search() }
+        onLink?(link != nil)
+    }
+
+    private func connect(_ drive: DriveInfo) async -> DeviceLink? {
+        do { try await reader.install() } catch {
+            trouble = .init(title: "macsmart couldn’t set up its helper", text: error.localizedDescription)
+            return nil
+        }
+        guard !isClosed, !stopping else { return nil }
+        guard reader.state == .ready else { blocked = .approval; return nil }
+        guard let number = UInt16(drive.disk.dropFirst(4)) else { return nil }
+        switch await reader.link(disk: number) {
+        case .open(let l):
+            // The number may have gone to another disk since the click.
+            let now = look().first { $0.disk == drive.disk }
+            guard !isClosed, !stopping, l.source.size == drive.capacity, let now, now.id == drive.id, now.serial == drive.serial, now.mounts.isEmpty else {
+                DispatchQueue.global().async { l.close() }
+                if !stopping, !isClosed { trouble = .init(title: "That didn’t work", text: "Something changed while macsmart was connecting. Try it again.") }
+                return nil
+            }
+            let watched = Watched(l.source) { [weak self] what in DispatchQueue.main.async { MainActor.assumeIsolated { self?.noticed(what) } } }
+            link = DeviceLink(source: watched) { watched.isClosing.set(); l.close() }
+            return link
+        case .denied: blocked = .privacy
+        case .stopped: break
+        case .failed(let why): trouble = .init(title: "The \(noun) can’t be read", text: ReportText.sentence(why))
+        }
+        return nil
+    }
+
+    private func hangUp() {
+        guard let l = link else { return }
+        link = nil
+        // Waits for a read that is under way.
+        DispatchQueue.global().async { l.close() }
+    }
+
+    private func fill(_ link: DeviceLink) async {
+        guard let source, !isClosed else { return hangUp() }
+        phase = .copying
+        items = []
+        visible = []
+        selected = []
+        summary = nil
+        isLost = false
+        started = Date()
+        doneBefore = source.map.done.total
+        progress = nil
+        let flag = flag, latest = Latest<Copier.Progress> { [weak self] in if self?.phase == .copying { self?.progress = $0 } }
+        let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Copying a device")
+        let ending: Copier.Ending = await away { source.fill(from: link.source, cancelled: { flag.isSet }) { latest.put($0) } }
+        ProcessInfo.processInfo.endActivity(awake)
+        hangUp()
+        guard !isClosed else { return }
+        progress = nil
+        // Stopping can mean cutting off a read that hangs, which looks like a device that went away.
+        let stopped = stopping
+        stopping = false
+        switch ending {
+        case .finished: showFiles()
+        case .gone where !stopped:
+            phase = .paused(.gone)
+            wasAway = false
+            isFailing = true
+            findDevice()
+            tell?("The \(noun) stopped responding", "Unplug \(name), wait ten seconds and plug it back in.")
+        default:
+            phase = .paused(stopped && ending == .gone ? .stopped : ending)
+            findDevice()
+            if !stopped { tell?("The copy didn’t finish", name) }
+        }
+    }
+
+    /// Looks for files in what there is of the copy.
+    func showFiles() {
+        guard source != nil, !isClosed else { return }
+        phase = .gallery
+        candidate = nil
+        findDevice()
+        search()
+    }
+
+    private func startDirectly() {
+        guard let drive, phase == .choosing else { return }
+        begin()
+        Task {
+            guard let link = await connect(drive) else { return give(back: .choosing) }
+            do {
+                let dir = try temporary()
+                scratch = dir
+                let free = RescueCopies.free(at: dir) ?? 0
+                source = try DeviceCopy.create(at: dir.appendingPathComponent("read"), device: RescueModel.identity(drive), size: size, live: link.source, limit: min(2_000_000_000, free / 2))
+            } catch {
+                hangUp()
+                trouble = .init(title: "That didn’t work", text: error.localizedDescription)
+                return give(back: .choosing)
+            }
+            isDirect = true
+            stopping = false
+            phase = .gallery
+            onLink?(true)
+            search()
+        }
+    }
+
+    /// It's back, and reading goes on where it was.
+    private func reconnect(_ link: DeviceLink) async {
+        source?.reconnect(link.source)
+        isLost = false
+        stopping = false
+        phase = .gallery
+        onLink?(true)
+        guard summary?.unfinished != false else { return }
+        let all = searchesAll
+        await endSearch()
+        search(byContent: all)
+    }
+
+    /// From reading directly to a copy. Everything that was read stays, and isn't read again.
+    func makeCopy(in folder: URL) {
+        guard isDirect, saving == nil, phase == .gallery, let source, let scratch else { return }
+        self.folder = folder
+        let link = self.link
+        begin()
+        Task {
+            await endSearch()
+            let url = RescueCopies.newURL(in: folder, name: drive?.name ?? name, size: ReportText.size(size)), old = source.url
+            let moved: Result<DeviceCopy, Error> = await away {
+                source.close()
+                return Result {
+                    let fm = FileManager.default
+                    do {
+                        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+                        try fm.moveItem(at: old, to: url)
+                        do { try fm.moveItem(at: DeviceCopy.mapURL(for: old), to: DeviceCopy.mapURL(for: url)) } catch { try? fm.moveItem(at: url, to: old); throw error }
+                        return try DeviceCopy.open(url)
+                    }
+                }
+            }
+            guard !isClosed else { return }
+            switch moved {
+            case .failure(let error):
+                self.source = try? DeviceCopy.open(old, live: link?.source)
+                trouble = .init(title: "The copy couldn’t be started", text: error.localizedDescription)
+                summary = nil
+                give(back: .gallery)
+            case .success(let copy):
+                self.source = copy
+                self.copy = url
+                isOurCopy = true
+                isDirect = false
+                self.scratch = nil
+                try? FileManager.default.removeItem(at: scratch)
+                copies.remember(url)
+                if let link, !isLost { await fill(link) } else {
+                    hangUp()
+                    phase = .paused(.gone)
+                    stopping = false
+                    findDevice()
+                }
+            }
+        }
+    }
+
+    private func noticed(_ what: Watched.Event) {
+        guard !isClosed else { return }
+        isFailing = true
+        guard what == .gone, isDirect, !isLost else { return }
+        isLost = true
+        wasAway = false
+        source?.reconnect(nil)
+        hangUp()
+        findDevice()
+        tell?("The \(noun) stopped responding", "Unplug \(name), wait ten seconds and plug it back in.")
+    }
+
+    // MARK: The device comes and goes
+
+    func devicesChanged() { findDevice(mayGoOn: true) }
+
+    private func findDevice(mayGoOn: Bool = false) {
+        guard !isClosed, link == nil, phase != .choosing, phase != .connecting, let map = source?.map, isDirect || !map.isComplete else { candidate = nil; return }
+        let here = look().filter { $0.mounts.isEmpty && !$0.inRAIDSet }
+        let same = here.compactMap { d -> Candidate? in
+            switch map.compare(RescueModel.identity(d), size: d.capacity) {
+            case .same: return Candidate(drive: d, isCertain: true)
+            case .unsure: return Candidate(drive: d, isCertain: false)
+            case .different: return nil
+            }
+        }
+        // Two that are just alike: the one in the old place is the better guess.
+        candidate = same.first(where: \.isCertain) ?? same.first { $0.drive.id == drive?.id } ?? same.first
+        guard phase == .paused(.gone) || isLost else { return }
+        if candidate == nil { wasAway = true }
+        // By itself only after it was plugged in again: a device that hasn't left would just fail once more.
+        if mayGoOn, wasAway, let c = candidate, c.isCertain, saving == nil {
+            wasAway = false
+            goOn(with: c.drive)
+        }
+    }
+
+    // MARK: Finding files
+
+    /// Reads almost all of the device, for files that no folder mentions.
+    func searchEverything() { search(byContent: true) }
+
+    private func search(byContent: Bool? = nil) {
+        guard let source, !isClosed, stage == nil else { return }
+        let rescue = Rescue(source, direct: isDirect)
+        self.rescue = rescue
+        let old = previews
+        previews = (try? temporary()).map { RescuePreviews(rescue, folder: $0) }
+        items = []
+        visible = []
+        selected = []
+        summary = nil
+        saved = nil
+        stage = .looking
+        searchFlag = Flag()
+        generation += 1
+        let flag = searchFlag, all = byContent ?? !isDirect, isDirect = isDirect
+        searchesAll = all
+        let latest = Latest<Rescue.Stage> { [weak self] in if self?.rescue === rescue, self?.stage != nil { self?.stage = $0 } }
+        let inbox = Inbox { [weak self] in if self?.rescue === rescue { self?.add($0) } }
+        Task {
+            await old?.close()
+            let awake = ProcessInfo.processInfo.beginActivity(options: isDirect ? [.userInitiated, .idleSystemSleepDisabled] : .userInitiated, reason: "Looking for files")
+            let sum = await away { rescue.search(byContent: all, cancelled: { flag.isSet }, progress: { latest.put($0) }) { inbox.put($0) } }
+            ProcessInfo.processInfo.endActivity(awake)
+            guard !isClosed, self.rescue === rescue else { return }
+            inbox.empty()
+            stage = nil
+            stopping = false
+            summary = sum
+            showSomething()
+            if !flag.isSet, !isLost { tell?(items.isEmpty ? "The search is over" : "Found \(RescueText.count(all: self.all))", name) }
+        }
+    }
+
+    private func add(_ new: [RescueItem]) {
+        items += new
+        showSomething()
+        arrange()
+    }
+
+    private func showSomething() {
+        if !tabWasChosen, count(tab) == 0, let k = FileKind.allCases.first(where: { count($0) > 0 }) { tab = k }
+    }
+
+    func choose(_ k: FileKind) { tabWasChosen = true; tab = k }
+
+    private func endSearch() async {
+        searchFlag.set()
+        rescue = nil
+        await previews?.close()
+        await away {}
+        previews = nil
+        stage = nil
+    }
+
+    func picture(of item: RescueItem) async -> NSImage? { isLost ? nil : await previews?.picture(of: item) }
+
+    func open(_ item: RescueItem) {
+        guard opening == nil, let previews else { return }
+        opening = item.id
+        Task {
+            do { looking = try await previews.file(of: item) } catch {
+                if !isClosed, error as? SaveProblem != .stopped { trouble = .init(title: "“\(item.name)” can’t be shown", text: ReportText.sentence(error.localizedDescription)) }
+            }
+            opening = nil
+        }
+    }
+
+    // MARK: Saving
+
+    func save(_ list: [RescueItem], to folder: URL) {
+        guard let rescue, saving == nil, stage == nil, !list.isEmpty, !isClosed else { return }
+        let total = list.reduce(0) { $0 + $1.size }
+        saving = Saving(count: list.count, total: total, folder: folder)
+        saved = nil
+        trouble = nil
+        flag = Flag()
+        let flag = flag
+        let latest = Latest<(Int, UInt64)> { [weak self] in self?.saving?.done = $0.0; self?.saving?.bytes = $0.1 }
+        let began = Date()
+        Task {
+            let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Saving files")
+            let result = await away { rescue.save(list, to: folder, cancelled: { flag.isSet }) { latest.put(($0, $1)) } }
+            ProcessInfo.processInfo.endActivity(awake)
+            guard !isClosed else { return }
+            saving = nil
+            take(result, of: list, in: folder)
+            if Date().timeIntervalSince(began) > 20, !flag.isSet {
+                tell?(result.ended == nil ? "Saved \(RescueText.files(result.saved.count))" : "Not everything was saved", name)
+            }
+        }
+    }
+
+    private func take(_ result: Rescue.SaveResult, of list: [RescueItem], in folder: URL) {
+        // Straight from a device, this is the first time that anybody looked at them.
+        var states: [Int: RescueItem.State] = [:]
+        for s in result.saved {
+            let worst: [RescueItem.State] = [.incomplete, .damaged, .notChecked, .complete]
+            states[s.item] = worst.first { $0 == s.state || $0 == states[s.item] } ?? s.state
+        }
+        for i in items.indices { if let s = states[items[i].id] { items[i].state = s } }
+        if let rescue { summary?.unread = rescue.unread }
+        summary?.cutRecordings += result.cut
+        let tried = Set(states.keys), failed = Set(result.failed.map(\.name))
+        saved = Saved(result: result, folder: folder, left: result.ended == nil ? [] : list.filter { !tried.contains($0.id) && !failed.contains($0.name) })
+        arrange()
+        if isDirect { findDevice(mayGoOn: true) }
+    }
+
+    func dismissSaved() { saved = nil }
+
+    // MARK: Ending
+
+    func stop() {
+        switch phase {
+        case .connecting:
+            stopping = true
+            reader.stopLinking()
+        case .copying:
+            stopping = true
+            flag.set()
+            // A failing device can keep a read waiting for minutes.
+            let now = link.map { ObjectIdentifier($0.source) }
+            Task {
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                if phase == .copying, stopping, let l = link, ObjectIdentifier(l.source) == now { DispatchQueue.global().async { l.close() } }
+            }
+        default:
+            if saving != nil { flag.set(); saving?.stopping = true } else if stage != nil { searchFlag.set(); stopping = true }
+        }
+    }
+
+    func dismissBlocked() { blocked = nil }
+
+    /// Ends everything, and returns when nothing is being written any more.
+    func close() async {
+        guard !isClosed else { return }
+        isClosed = true
+        flag.set()
+        searchFlag.set()
+        reader.stopLinking()
+        hangUp()
+        await previews?.close()
+        let source = source
+        await away { source?.close() }
+        previews = nil
+        for t in temporaries { try? FileManager.default.removeItem(at: t) }
+        onLink?(false)
+    }
+
+    /// After `close`.
+    func discardCopy() throws { if let copy, isOurCopy { try copies.discard(copy) } }
+
+    private var temporaries: [URL] = []
+    private func temporary() throws -> URL {
+        let url = try Scratch.folder()
+        temporaries.append(url)
+        return url
+    }
+
+    /// On this rescue's own thread, one after the other: a device can keep it waiting for long.
+    private func away<T>(_ body: @escaping () -> T) async -> T {
+        await withCheckedContinuation { c in work.async { c.resume(returning: body()) } }
+    }
+}
+
+// MARK: - From other threads
+
+/// Notices when a device fails or disappears, whoever was reading.
+private final class Watched: ByteSource {
+    enum Event { case unreadable, gone }
+    private let source: ByteSource
+    private let event: (Event) -> Void
+    /// It's us who hang up.
+    let isClosing = Flag()
+    init(_ source: ByteSource, _ event: @escaping (Event) -> Void) { self.source = source; self.event = event }
+    var size: UInt64 { source.size }
+    func has(_ range: Range<UInt64>) -> Bool? { source.has(range) }
+    func read(_ offset: UInt64, _ length: Int) -> Reading {
+        let r = source.read(offset, length)
+        switch r {
+        case .data: break
+        case .unreadable: event(.unreadable)
+        case .gone: if !isClosing.isSet { event(.gone) }
+        }
+        return r
+    }
+}
+
+/// Passes on only the newest of many values, a few times a second.
+private final class Latest<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T?
+    private let show: @MainActor (T) -> Void
+    init(_ show: @escaping @MainActor (T) -> Void) { self.show = show }
+    func put(_ v: T) {
+        let first: Bool = lock.withLock { defer { value = v }; return value == nil }
+        guard first else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [self] in
+            let v: T? = lock.withLock { defer { value = nil }; return value }
+            if let v { MainActor.assumeIsolated { show(v) } }
+        }
+    }
+}
+
+/// Collects what is found, so that the window isn't drawn again for every file.
+private final class Inbox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [RescueItem] = []
+    private let take: @MainActor ([RescueItem]) -> Void
+    init(_ take: @escaping @MainActor ([RescueItem]) -> Void) { self.take = take }
+    func put(_ i: [RescueItem]) {
+        let first: Bool = lock.withLock { defer { waiting += i }; return waiting.isEmpty }
+        if first { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [self] in MainActor.assumeIsolated { empty() } } }
+    }
+    @MainActor func empty() {
+        let all: [RescueItem] = lock.withLock { defer { waiting = [] }; return waiting }
+        if !all.isEmpty { take(all) }
+    }
+}

@@ -150,3 +150,15 @@ private func check(_ change: (inout ReadCheck.Result) -> Void = { _ in }) -> Rea
     #expect(stick("", "A", serial: String(repeating: "0123456789", count: 12)).shortSerial == "0123456789012345…")
     #expect(stick("", "A", serial: "0123456789012345").shortSerial == "0123456789012345")
 }
+
+@Test func aVolumeInAContainerBelongsToTheCardItIsOn() {
+    func whole(_ n: Int, _ unit: Int) -> DiskInfo { DiskInfo(bsdName: "disk\(n)", content: "", isWhole: true, isVirtual: false, sizeBytes: 9, unit: unit) }
+    let reader = AdapterInfo(product: "Reader", vendorID: 1, productID: 2, serial: "S", locationID: 3, disks: [
+        whole(4, 0), whole(5, 1),
+        DiskInfo(bsdName: "disk6s1", content: "", isWhole: false, isVirtual: true, unit: 1),
+    ], kind: .card)
+    let d = drives([reader], ["disk6s1": MountedVolume(name: "V", path: "/Volumes/V")])
+    #expect(d.map(\.volumes) == [[], ["V"]])
+    // The reader's number says nothing about a card.
+    #expect(d.map(\.serial) == [nil, nil] && d.map(\.name) == ["Reader", "Reader"])
+}

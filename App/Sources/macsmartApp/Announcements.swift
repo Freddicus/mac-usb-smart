@@ -8,7 +8,8 @@ struct Notice: Equatable { var title, body: String }
 
 /// The drive a notice is about, well enough to know it again: something else can be in its place by the time of the click.
 struct Subject {
-    var drive: DriveInfo
+    /// nil: the rescue.
+    var drive: DriveInfo?
     /// Of a self-test.
     var report: URL?
 }

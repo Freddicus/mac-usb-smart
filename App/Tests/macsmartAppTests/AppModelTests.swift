@@ -51,6 +51,8 @@ import Testing
     }
     func openApprovalSettings() {}
     func stop() { stops += 1 }
+    func stopLinking() {}
+    func link(disk: UInt16) async -> LinkReply { .failed("not here") }
     func run(_ request: HelperRequest, progress: @escaping @MainActor (String) -> Void) async -> HelperReply {
         requests.append(request)
         self.progress = progress

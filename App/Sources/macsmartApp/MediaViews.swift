@@ -12,22 +12,30 @@ struct MediaView: View {
     var body: some View {
         let check = model.check(drive)
         let text = check.map { CheckText($0.report) }
-        Headline(condition: model.condition(drive), title: text?.headline ?? "\(plural) don’t report their health",
-                 text: text?.explanation ?? "There’s no standard way to ask one how it’s doing. macsmart can read all of it once instead, and tell you if any part can’t be read.")
-        if check?.report.outcome == .errors { FinderButton(drive: drive) }
-        if let trouble = model.troubles[drive.id] { TroubleNote(trouble: trouble) }
+        if model.canRescue(drive), check?.report.outcome != .errors {
+            RescueSection(drive: drive, isHeadline: true)
+            if let trouble = model.troubles[drive.id] { TroubleNote(trouble: trouble) }
+        } else {
+            Headline(condition: model.condition(drive), title: text?.headline ?? "\(plural) don’t report their health",
+                     text: text?.explanation ?? "There’s no standard way to ask one how it’s doing. macsmart can read all of it once instead, and tell you if any part can’t be read.")
+            if check?.report.outcome == .errors { FinderButton(drive: drive) }
+            if let trouble = model.troubles[drive.id] { TroubleNote(trouble: trouble) }
+            RescueSection(drive: drive)
+        }
         MediaRow(drive: drive) { FactGrid(facts: drive.facts()) }
-        CheckSection(drive: drive)
+        // First the files: a check reads all of it, and a failing one may not stand that twice.
+        let waits = model.canRescue(drive)
+        if !waits || check != nil { CheckSection(drive: drive) }
         Section(title: "Keep a copy") {
             Paragraph("\(plural) often fail all at once, without any sign beforehand. Don’t let one hold the only copy of something that matters.")
         }
         // Not with unreadable areas: it goes offline for this, and the files on it need copying first.
-        if drive.kind == .flashDrive && check?.report.outcome != .errors {
+        if drive.kind == .flashDrive && check?.report.outcome != .errors && !waits {
             Section(title: "A small SSD in disguise?") {
                 Paragraph("Some fast USB sticks are really SSDs, and those can have health data. Asking for it takes \(drive.volumeList ?? "the stick") offline for a few seconds.")
                 Button("Ask for Health Data Anyway") { model.start(.read, on: drive) }
                     .buttonStyle(LinkButton())
-                    .disabled(model.job != nil)
+                    .disabled(model.isBusy)
             }
         }
     }
@@ -54,14 +62,14 @@ struct CheckSection: View {
                 ForEach(text.notes, id: \.self) { Paragraph($0).foregroundStyle(Theme.secondary).padding(.top, 4) }
                 if let others { Paragraph(others).padding(.top, 4) }
                 Button("Check Again") { model.start(.check, on: drive) }
-                    .controlSize(.large).disabled(model.job != nil).padding(.top, 8)
+                    .controlSize(.large).disabled(model.isBusy).padding(.top, 8)
             }
         } else {
             Section(title: "See if all of it can be read") {
                 Paragraph("Nothing on it changes, and you can keep using it, only slower. \(drive.kind == .drive ? "A big hard drive takes hours." : "Most take a few minutes, big or slow ones an hour or more.") You’ll see the time left once it’s running.")
                 if let others { Paragraph(others).padding(.top, 4) }
                 Button("Check \(drive.shortName)") { model.start(.check, on: drive) }
-                    .buttonStyle(ActionButton()).disabled(model.job != nil).padding(.top, 6)
+                    .buttonStyle(ActionButton()).disabled(model.isBusy).padding(.top, 6)
             }
         }
     }

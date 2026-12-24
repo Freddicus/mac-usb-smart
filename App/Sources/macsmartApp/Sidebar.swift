@@ -6,6 +6,9 @@ struct Sidebar: View {
 
     var body: some View {
         List(selection: $model.selection) {
+            if let rescue = model.rescue {
+                SwiftUI.Section("Rescue") { RescueRow(rescue: rescue, selected: model.selection == .rescue).tag(AppModel.Selection.rescue) }
+            }
             ForEach(model.groups) { group in
                 SwiftUI.Section(group.title) {
                     ForEach(group.drives) { drive in
@@ -33,8 +36,10 @@ struct Sidebar: View {
         .listStyle(.sidebar)
     }
 
-    private struct Row: View {
+    struct Row: View {
         let condition: Condition
+        /// Instead of the condition's own.
+        var symbol: String?
         let title, subtitle: String
         let selected: Bool
         @Environment(\.colorScheme) private var scheme
@@ -46,8 +51,8 @@ struct Sidebar: View {
                 } else {
                     // The selected row takes the user's accent color, which can be the symbol's own: a white
                     // disc keeps a green check visible on green.
-                    Image(systemName: condition.symbol).foregroundStyle(condition.color).font(.system(size: 15))
-                        .background { if selected { Circle().fill(.white).padding(-1.5) } }
+                    Image(systemName: symbol ?? condition.symbol).foregroundStyle(symbol != nil && selected ? .white : condition.color).font(.system(size: symbol == nil ? 15 : 13))
+                        .background { if selected, symbol == nil { Circle().fill(.white).padding(-1.5) } }
                         .environment(\.colorScheme, selected ? .light : scheme)
                         .frame(width: 24)                 // room for the disc: the list cuts off what sticks out
                 }

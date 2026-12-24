@@ -12,6 +12,9 @@ struct SettingsView: View {
     @State private var choice = Names.automatic
     @State private var names: (text: String, isProblem: Bool) = ("", false)
 
+    @State private var copies: [RescueCopy] = []
+    /// To be thrown away, if the user agrees.
+    @State private var unwanted: RescueCopy?
     @State private var announces = true
     @State private var notificationsAllowed = true
 
@@ -45,6 +48,23 @@ struct SettingsView: View {
                 }
                 note("Reports hold serial numbers. macsmart doesn’t send them anywhere, but a folder that is shared or synced does.")
             }
+            if !copies.isEmpty {
+                SwiftUI.Section("Copies from rescues") {
+                    ForEach(copies) { c in
+                        LabeledContent {
+                            HStack {
+                                Button("Open") { open(c) }
+                                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([c.url]) }
+                                Button("Move to Trash…") { unwanted = c }.disabled(model.rescue?.copy == c.url)
+                            }
+                        } label: {
+                            Text(c.map.device.name)
+                            Text("\(ReportText.size(c.used)), \(c.map.isComplete ? "finished" : "\(c.percent)% done"), \(c.changed.formatted(date: .abbreviated, time: .omitted))")
+                        }
+                    }
+                    note("With a copy, you can look for files again without the card or drive.")
+                }
+            }
             SwiftUI.Section("Attribute names") {
                 Picker("Take them from", selection: $choice) {
                     Text("smartmontools, if installed").tag(Names.automatic)
@@ -59,7 +79,7 @@ struct SettingsView: View {
                 note("The next read uses this. The verdict doesn’t depend on it, apart from a few SSDs that reuse a number.")
             }
             SwiftUI.Section("Notifications") {
-                Toggle("Tell me when a check or self-test is over", isOn: $announces)
+                Toggle("Tell me when a check, self-test or rescue is over", isOn: $announces)
                 if announces && !notificationsAllowed {
                     LabeledContent {
                         Button("Open System Settings") {
@@ -75,7 +95,7 @@ struct SettingsView: View {
                     HStack {
                         Text(helperState).foregroundStyle(Theme.secondary)
                         switch model.helper {
-                        case .ready: Button("Turn Off") { turnOff() }.disabled(model.job != nil || model.removingHelper)
+                        case .ready: Button("Turn Off") { turnOff() }.disabled(model.isBusy)
                         case .needsApproval: Button("Open System Settings") { model.openApprovalSettings() }
                         case .notInstalled: EmptyView()
                         }
@@ -90,6 +110,7 @@ struct SettingsView: View {
         .onAppear(perform: load)
         .task { await askMacOS() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in Task { await askMacOS() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in copies = model.copies.all() }
         .onChange(of: announces) { if $0 != model.preferences.announces { model.setAnnounces($0) } }
         .opensMainWindow(model)
         .onChange(of: choice) { new in choose(new) }
@@ -97,6 +118,14 @@ struct SettingsView: View {
             Button("Move to Trash", role: .destructive) { attempt { try model.clearHistory() } }
         } message: {
             Text("\(history) will go to the Trash. macsmart won’t know these drives any more until it reads them again.")
+        }
+        .confirmationDialog("Move this copy to the Trash?", isPresented: Binding(get: { unwanted != nil }, set: { if !$0 { unwanted = nil } }), presenting: unwanted) { c in
+            Button("Move to Trash", role: .destructive) {
+                attempt { try model.copies.discard(c.url) }
+                copies = model.copies.all()
+            }
+        } message: { c in
+            Text("It holds what was read from \(c.map.device.name). Files that you saved from it stay where they are.")
         }
         .confirmationDialog("Go on without your old reports?", isPresented: Binding(get: { leaving != nil }, set: { if !$0 { leaving = nil } }),
                             presenting: leaving) { to in
@@ -160,7 +189,13 @@ struct SettingsView: View {
         if Bundle.main.bundleIdentifier != nil { notificationsAllowed = await Announcer.allowed() }
     }
 
+    private func open(_ c: RescueCopy) {
+        model.openMainWindow?()
+        model.rescue(from: c.url)
+    }
+
     private func load() {
+        copies = model.copies.all()
         switch model.preferences.names {
         case .automatic: choice = .automatic
         case .file: choice = .file

@@ -50,6 +50,9 @@ public struct DriveInfo: Equatable, Sendable, Identifiable {
     /// Reads and writes that failed since it was plugged in. nil for the Mac's own slot, where macOS
     /// counts for all the cards that were in it.
     public let errors: UInt64?
+    /// How a copy of it is known again: its name and, if it has one, its own serial number.
+    public let name: String
+    public let serial: String?
 }
 
 public struct DriveGroup: Equatable, Sendable, Identifiable {
@@ -73,7 +76,11 @@ public enum DriveList {
         for a in present where a.kind != .drive {
             for whole in a.wholeDisks {
                 let several = a.wholeDisks.count > 1
-                let parts = a.disks.filter { several ? $0.bsdName == whole.bsdName || $0.bsdName.hasPrefix(whole.bsdName + "s") : true }
+                // What is stacked on a card, like an APFS container, has a number of its own, but the card's slot.
+                let parts = a.disks.filter { d in
+                    let own = d.isVirtual ? d.unit == whole.unit : d.bsdName == whole.bsdName || d.bsdName.hasPrefix(whole.bsdName + "s")
+                    return !several || own
+                }
                 var mounts: [MountedVolume] = []
                 for d in parts { if let v = mounted[d.bsdName], !mounts.contains(v) { mounts.append(v) } }
                 let location = UInt32(truncatingIfNeeded: a.locationID)
@@ -87,7 +94,7 @@ public enum DriveList {
                     adapter: name, usbID: DriveList.hex4(a.vendorID) + ":" + DriveList.hex4(a.productID),
                     capacity: whole.sizeBytes, mounts: mounts, inRAIDSet: false, partners: 0, drivesInAdapter: 1,
                     title: a.kind == .card ? "Card in \(name)" : a.name, card: a.card, linkSpeed: a.linkSpeed,
-                    errors: builtIn ? nil : whole.errors)
+                    errors: builtIn ? nil : whole.errors, name: a.name, serial: a.mediumSerial)
                 let group = "disk-\(id)"
                 order.append(group)
                 members[group] = [drive]
@@ -111,7 +118,8 @@ public enum DriveList {
                 inRAIDSet: !a.raidSets.isEmpty || !a.raidMembers.isEmpty || a.disks.contains(where: \.isRAIDSlice),
                 partners: present.filter { $0.locationID != a.locationID && !$0.raidSets.isDisjoint(with: a.raidSets) }.count,
                 drivesInAdapter: whole.count,
-                title: "Drive in \(name)", card: nil, linkSpeed: a.linkSpeed, errors: whole.first?.errors)
+                title: "Drive in \(name)", card: nil, linkSpeed: a.linkSpeed, errors: whole.first?.errors,
+                name: a.name, serial: a.mediumSerial)
             if members[id] == nil { order.append(id) }
             members[id, default: []].append(drive)
         }

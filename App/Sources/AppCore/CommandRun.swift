@@ -5,6 +5,8 @@ public final class CommandRun: @unchecked Sendable {
     private let lock = NSLock()
     private var process: Process?
     private var stopped = false
+    /// It hands out a disk's bytes, and leaves Ctrl-C to whoever asks for them. It has nothing to clean up.
+    private var serves = false
 
     public init() {}
 
@@ -22,7 +24,7 @@ public final class CommandRun: @unchecked Sendable {
         lock.withLock {
             guard !stopped else { return }
             stopped = true
-            if let process, process.isRunning { process.interrupt() }
+            if let process, process.isRunning { serves ? process.terminate() : process.interrupt() }
         }
     }
 
@@ -48,6 +50,7 @@ public final class CommandRun: @unchecked Sendable {
                 guard !stopped else { return false }
                 try p.run()
                 process = p
+                serves = socket != nil
                 return true
             }
             guard started else { return HelperReply(outcome: .stopped) }
@@ -87,7 +90,7 @@ public final class CommandRun: @unchecked Sendable {
         p.waitUntilExit()
 
         // Interrupted before it had touched anything, the command just ends on the signal.
-        let early = p.terminationReason == .uncaughtSignal && p.terminationStatus == SIGINT
+        let early = p.terminationReason == .uncaughtSignal && p.terminationStatus == (socket == nil ? SIGINT : SIGTERM)
         let code = p.terminationReason == .exit ? p.terminationStatus : early ? 130 : -1
         let outcome = HelperReply.Outcome(exitCode: code)
         var files: [String: Data] = [:]

@@ -140,3 +140,19 @@ private final class Echo: NSObject, HelperService, NSXPCListenerDelegate {
     }
     #expect(try HelperReply(decoding: reply).outcome == .report)
 }
+
+@Test func aStoppedJobThatHandsOutBytesEnds() async throws {
+    var ends: [Int32] = [0, 0]
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+    let job = CommandRun(), theirs = FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-no-pages")
+    // Like `serve`, it doesn't end on an interrupt.
+    async let answer = Task.detached {
+        job.run(URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "trap '' INT; echo; exec cat"], pages: folder, socket: theirs) { _ in }
+    }.value
+    var byte: UInt8 = 0
+    while read(ends[0], &byte, 1) < 0 && errno == EINTR {}
+    job.stop()
+    #expect(await answer.outcome == .stopped)
+    close(ends[0])
+}

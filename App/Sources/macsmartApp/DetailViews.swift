@@ -6,10 +6,10 @@ struct DetailView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 30) { content }
-                .padding(EdgeInsets(top: 26, leading: 40, bottom: 36, trailing: 40))
-                .frame(maxWidth: .infinity, alignment: .topLeading)
+        Group {
+            if model.selection == .rescue, let rescue = model.rescue {
+                RescueView(rescue: rescue).id(ObjectIdentifier(rescue))
+            } else { Page { content } }
         }
         .font(.system(size: 13.5))
         .foregroundStyle(Theme.ink)
@@ -20,7 +20,7 @@ struct DetailView: View {
         if let drive = model.selectedDrive, let job = model.job, job.drive.id == drive.id {
             if job.progress.operation == .check { CheckJobView(job: job) } else { JobView(job: job, report: model.latest(drive)) }
         } else if let blocked = model.blocked, blocked.drive == model.selectedDrive?.id {
-            if blocked.why == .approval { ApprovalView() } else { PrivacyView() }
+            if blocked.why == .approval { ApprovalView { model.dismissBlocked() } } else { PrivacyView { model.dismissBlocked() } }
         } else if let report = model.selectedReport {
             if let drive = model.selectedDrive, let trouble = model.troubles[drive.id] { TroubleNote(trouble: trouble) }
             // Its own identity per report, so that a serial number shown for one stays hidden for the next.
@@ -31,6 +31,19 @@ struct DetailView: View {
             UnreadView(drive: drive, trouble: model.troubles[drive.id])
         } else {
             NoDrivesView()
+        }
+    }
+}
+
+/// Text and pictures that scroll as one.
+struct Page<Content: View>: View {
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 30) { content }
+                .padding(EdgeInsets(top: 26, leading: 40, bottom: 36, trailing: 40))
+                .frame(maxWidth: .infinity, alignment: .topLeading)
         }
     }
 }
@@ -53,6 +66,7 @@ struct ReportView: View {
             Headline(condition: .known(text.verdict), title: text.headline, text: text.explanation)
             if text.verdict == .failing { FinderButton(drive: drive) }
         }
+        if let drive { RescueSection(drive: drive) }
         DriveRow(caption: saved.adapter) {
             LabelText(title: text.model, subtitle: text.kind)
             if let life = text.lifeUsed {
@@ -136,7 +150,7 @@ struct SelfTestSection: View {
                     Button("Run Extended Test…") { model.confirmingExtendedTest = true }
                 }
                 .controlSize(.large)
-                .disabled(model.job != nil)
+                .disabled(model.isBusy)
                 .padding(.top, 4)
             }
         }
@@ -170,6 +184,7 @@ struct UnreadView: View {
                         ?? "Reading it takes a few seconds.")
         }
         if let trouble { TroubleNote(trouble: trouble) }
+        RescueSection(drive: drive)
         DriveRow(caption: "\(drive.adapter), \(drive.usbID)") {
             LabelText(title: drive.size, subtitle: "Model appears after the first read")
             BlankSpace()
@@ -193,7 +208,7 @@ struct UnreadView: View {
                 }
                 Button(volume.map { "Unmount \($0) and Read" } ?? "Read Drive") { model.start(.read, on: drive) }
                     .buttonStyle(ActionButton())
-                    .disabled(model.job != nil)
+                    .disabled(model.isBusy)
             }
         }
         if trouble != nil || model.check(drive) != nil { CheckSection(drive: drive) }
@@ -215,6 +230,7 @@ struct UnreadView: View {
 
 struct ApprovalView: View {
     @EnvironmentObject private var model: AppModel
+    let dismiss: () -> Void
 
     var body: some View {
         Headline(condition: .unread, symbol: "lock.shield", title: "Approve macsmart’s helper",
@@ -223,32 +239,36 @@ struct ApprovalView: View {
             Paragraph("Under Login Items & Extensions, find macsmart in the list of background items and turn it on. Then come back here.")
             HStack(spacing: 10) {
                 Button("Open System Settings") { model.openApprovalSettings() }.buttonStyle(ActionButton())
-                Button("Not Now") { model.dismissBlocked() }.controlSize(.large)
+                Button("Not Now", action: dismiss).controlSize(.large)
             }
             .padding(.top, 6)
         }
         Section(title: "What the helper can do") {
-            Paragraph("It reads a drive’s health data, starts or stops the drive’s own self-tests, and checks that a drive, stick or card can be read. It does so only when this app asks. It quits when it has nothing to do.")
+            Paragraph("It reads a drive’s health data, starts or stops the drive’s own self-tests, and reads a drive, stick or card to check it or to get files off it. It never writes to one. It does so only when this app asks. It quits when it has nothing to do.")
         }
     }
 }
 
 struct PrivacyView: View {
     @EnvironmentObject private var model: AppModel
+    /// It wants to see the files, and not only the drive's health.
+    var isRescue = false
+    let dismiss: () -> Void
 
     var body: some View {
         Headline(condition: .unread, symbol: "lock.shield", title: "macOS didn’t let macsmart use this drive",
                  text: "Nothing was unmounted or read. macsmart needs access to removable volumes, which macOS gives only with your OK.")
         Section(title: "In System Settings") {
-            Paragraph("Under Privacy & Security, open Files & Folders, find macsmart and turn on Removable Volumes. Then read the drive again.")
+            Paragraph("Under Privacy & Security, open Files & Folders, find macsmart and turn on Removable Volumes. Then \(isRescue ? "try again" : "read the drive again").")
             HStack(spacing: 10) {
                 Button("Open System Settings") { model.openPrivacySettings() }.buttonStyle(ActionButton())
-                Button("Not Now") { model.dismissBlocked() }.controlSize(.large)
+                Button("Not Now", action: dismiss).controlSize(.large)
             }
             .padding(.top, 6)
         }
         Section(title: "Why it asks for that") {
-            Paragraph("To macOS, a drive in a USB adapter is a removable volume. macsmart asks the drive for its health data and doesn’t open your files.")
+            Paragraph(isRescue ? "macOS counts everything that is plugged in as a removable volume, also what it can’t open itself. What macsmart reads stays on this Mac."
+                : "To macOS, a drive in a USB adapter is a removable volume. macsmart asks the drive for its health data and doesn’t open your files.")
         }
     }
 }
