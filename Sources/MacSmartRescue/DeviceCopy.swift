@@ -239,6 +239,13 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
         }
     }
 
+    public func has(_ range: Range<UInt64>) -> Bool? {
+        lock.withLock {
+            if state.done.contains(range) { return true }
+            return live == nil || range.upperBound > state.size || state.unreadable.overlaps(range) || state.failed.overlaps(range) ? false : nil
+        }
+    }
+
     /// Lock held.
     private func keep(_ r: Range<UInt64>, _ d: [UInt8], _ fresh: inout [(UInt64, [UInt8])]) {
         if state.done.total + UInt64(d.count) <= limit, store(r.lowerBound, d) == .ok { state.done.insert(r) } else { fresh.append((r.lowerBound, d)) }

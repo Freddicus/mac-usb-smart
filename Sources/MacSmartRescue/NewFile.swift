@@ -5,6 +5,8 @@ import Foundation
 
 public enum SaveProblem: Error, Equatable, CustomStringConvertible, LocalizedError {
     case exists, diskFull, tooLarge, stopped
+    /// The device disappeared.
+    case gone
     /// There is no whole picture to start from.
     case noPicture
     case system(String)
@@ -14,6 +16,7 @@ public enum SaveProblem: Error, Equatable, CustomStringConvertible, LocalizedErr
         case .diskFull: return "the disk is full"
         case .tooLarge: return "that disk can't hold files this big"
         case .stopped: return "stopped"
+        case .gone: return "the device stopped responding"
         case .noPicture: return "it has no complete picture to start from"
         case .system(let s): return s
         }

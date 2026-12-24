@@ -40,7 +40,8 @@ public enum FileCheck {
         case .bmp:
             let h = s.window(offset: 0, length: 64).bytes
             r = Result(verdict: .unknown, length: UInt64(h.le32(2)))
-        case .mpeg, .ole: r = Result(verdict: .unknown, length: 0)
+        case .ole: r = OLE.check(s)
+        case .mpeg: r = Result(verdict: .unknown, length: 0)
         }
         // Cut short: the file says that it is longer than it is.
         if let length, r.verdict != .unknown, r.length > length { r.verdict = .broken; r.length = length }
@@ -281,6 +282,25 @@ enum CRC32 {
     private static let table: [UInt32] = (0..<256).map { i in (0..<8).reduce(UInt32(i)) { c, _ in c & 1 == 1 ? 0xEDB8_8320 ^ c >> 1 : c >> 1 } }
     static func of<C: Collection>(_ b: C) -> UInt32 where C.Element == UInt8 {
         ~table.withUnsafeBufferPointer { t in b.reduce(~0) { t[Int(UInt8(truncatingIfNeeded: $0) ^ $1)] ^ $0 >> 8 } }
+    }
+}
+
+/// Word, Excel and PowerPoint files from before 2007.
+enum OLE {
+    static func check(_ s: ByteSource) -> FileCheck.Result {
+        let h = s.window(offset: 0, length: 512).bytes, shift = h.le16(30), tables = Int(h.le32(44))
+        guard shift == 9 || shift == 12, tables > 0, tables <= 109 else { return .init(verdict: .unknown, length: 0) }
+        // Which sectors are in use. The last one is the end of the file.
+        var last = -1
+        let each = (1 << shift) / 4
+        for t in 0..<tables {
+            let sector = UInt64(h.le32(76 + 4 * t))
+            let w = s.window(offset: (sector + 1) << UInt64(shift), length: 1 << shift)
+            guard !w.missing else { return .init(verdict: .broken, length: 0) }
+            for i in 0..<each where w.bytes.le32(i * 4) != .max { last = t * each + i }
+        }
+        guard last > 0 else { return .init(verdict: .broken, length: 0) }
+        return .init(verdict: .outline, length: UInt64(last + 2) << UInt64(shift))
     }
 }
 

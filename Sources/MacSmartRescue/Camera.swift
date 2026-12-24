@@ -38,6 +38,8 @@ public final class CameraCard {
     }
 
     public let recordings: [Recording]
+    /// Something could not be read because the device wasn't there.
+    public internal(set) var vanished = false
     private let source: ByteSource
     static let longestPause: UInt64 = 2000, biggestChunk: UInt64 = 8 << 20
     private static let video = Array("462h".utf8), audio = Array(" caa".utf8), segment = Array("mges".utf8)
@@ -84,6 +86,7 @@ public final class CameraCard {
             let w = source.window(offset: at, length: Int(min(UInt64(max(step, n)), area.end - at)))
             window = w.bytes
             holes = w.missing
+            vanished = vanished || w.gone
             start = at
             return window.count >= n
         }

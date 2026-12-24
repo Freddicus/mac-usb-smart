@@ -106,8 +106,27 @@ enum FileType: String, CaseIterable {
         return FileType(name: name)?.kind ?? (otherPhotos.contains(ext) ? .photo : otherVideos.contains(ext) ? .video : .other)
     }
 
-    /// For a file that was found without a name.
-    var fileExtension: String {
+    /// For a file that was found without a name. `s` is the file.
+    func fileExtension(_ s: ByteSource) -> String {
+        let head = s.window(offset: 0, length: 1 << 16).bytes
+        switch self {
+        case .mp4: return head.matches(8, "qt  ") || !head.matches(4, "ftyp") ? "mov" : head.matches(8, "M4A ") ? "m4a" : "mp4"
+        case .heic: return head.matches(8, "crx ") ? "cr3" : head.matches(8, "avif") ? "avif" : "heic"
+        case .tiff:
+            if head.matches(8, "CR") { return "cr2" }
+            return head.firstIndex(of: Array("NIKON CORPORATION".utf8)) != nil ? "nef" : head.firstIndex(of: Array("SONY".utf8)) != nil ? "arw" : "tif"
+        case .zip:
+            // Office files say what they are in the names of their parts, and those are also at the end.
+            let tail = s.window(offset: s.size > 1 << 16 ? s.size - (1 << 16) : 0, length: Int(min(s.size, 1 << 16))).bytes
+            for (part, ext) in [("word/", "docx"), ("xl/", "xlsx"), ("ppt/", "pptx"), ("mimetypeapplication/epub", "epub"), ("mimetypeapplication/vnd.oasis.opendocument.text", "odt")] {
+                if head.firstIndex(of: Array(part.utf8)) != nil || tail.firstIndex(of: Array(part.utf8)) != nil { return ext }
+            }
+            return "zip"
+        default: return fileExtension
+        }
+    }
+
+    private var fileExtension: String {
         switch self {
         case .jpeg: return "jpg"
         case .tiff: return "tif"

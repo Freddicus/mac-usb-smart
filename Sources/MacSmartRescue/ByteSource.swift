@@ -14,6 +14,12 @@ public enum Reading: Equatable, Sendable {
 public protocol ByteSource: AnyObject {
     var size: UInt64 { get }
     func read(_ offset: UInt64, _ length: Int) -> Reading
+    /// Are all of these bytes here (true), or is it certain that some can't be had now (false)?
+    /// nil: only reading them will tell.
+    func has(_ range: Range<UInt64>) -> Bool?
+}
+extension ByteSource {
+    public func has(_ range: Range<UInt64>) -> Bool? { nil }
 }
 
 /// A stretch of a device, in bytes.
