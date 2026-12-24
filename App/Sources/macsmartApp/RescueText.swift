@@ -7,7 +7,7 @@ import MacSmartCore
 import MacSmartRescue
 
 struct RescueNotice: Identifiable, Equatable {
-    enum Action: Equatable { case goOn, searchAll, makeCopy }
+    enum Action: Equatable { case goOn, tryAgain, searchAll, makeCopy }
     let title, text: String
     var isWarning = true
     var action: Action?
@@ -58,6 +58,8 @@ enum RescueText {
         var isFailing = false
         /// The copy has notes, so it can be gone on with.
         var canGoOn = false
+        /// All that is missing from the copy is where the device dropped out, and it can be tried again.
+        var canTryAgain = false
     }
 
     /// In the order of how much they matter.
@@ -73,6 +75,9 @@ enum RescueText {
             let size = ReportText.size(sum.unread)
             if s.isDirect {
                 out.append(.init(title: "\(size) can’t be read", text: "Reading wears out a failing \(s.noun) further. With a copy, every place is read as rarely as possible.", action: .makeCopy))
+            } else if s.canTryAgain {
+                out.append(.init(title: "\(size) of the \(s.noun) is missing from the copy",
+                                 text: "There may be more files in it. The \(s.noun) dropped out there or close by, so save these files before you try those places again.", action: s.canGoOn ? .tryAgain : nil))
             } else {
                 out.append(.init(title: "\(size) of the \(s.noun) is missing from the copy", text: "There may be more files in it.", action: s.canGoOn ? .goOn : nil))
             }
@@ -96,6 +101,18 @@ enum RescueText {
             out.append(.init(title: "Its files have no names here", text: "macsmart doesn’t know the folders of \(foreign.rawValue), so it finds files by their contents.", isWarning: false))
         }
         return out
+    }
+
+    /// When it drops out in one area over and over. nil: it may be a single bad place.
+    static func keepsDroppingOut(_ map: CopyMap?, noun: String, tryingAgain: Bool = false) -> (title: String, text: String, next: String)? {
+        let replug = "Unplug the \(noun), wait ten seconds and plug it back in."
+        if tryingAgain {
+            return ("The \(noun) dropped out again", "One of those places made it stop once more. What was copied is kept, and you can save the files from it now.",
+                    "\(replug) macsmart goes on with the next place. Each of them can cost another replug, so stop whenever you like.")
+        }
+        guard let map, let area = map.dropouts else { return nil }
+        return ("The \(noun) keeps dropping out", "It stopped \(area.count) times \(area.place(of: map.size)), so that area is probably failing. Save the files from what was copied before you try for more.",
+                "\(replug) macsmart skips more of that area each time.")
     }
 
     /// Instead of files.

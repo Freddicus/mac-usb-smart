@@ -131,8 +131,9 @@ struct RescueChoice: View {
                 Section(title: sure ? "There is a copy of this \(rescue.noun) already" : "There is a copy of a \(rescue.noun) like this one") {
                     Paragraph("From \(copy.changed.formatted(date: .abbreviated, time: .shortened)), \(copy.map.isComplete ? "finished" : "\(copy.percent)% done")."
                         + (sure ? "" : " It has no serial number, so only you can tell whether it is the same one."))
-                    Button(copy.map.isComplete ? "Use This Copy" : "Go On With This Copy") {
-                        if copy.map.isComplete { rescue.use(copy) } else { rescue.goOn(with: drive, copy: copy) }
+                    // What a settled one lacks can be tried again from its list of files.
+                    Button(copy.map.isSettled ? "Use This Copy" : "Go On With This Copy") {
+                        if copy.map.isSettled { rescue.use(copy) } else { rescue.goOn(with: drive, copy: copy) }
                     }
                     .controlSize(.large).padding(.top, 4)
                 }
@@ -230,25 +231,38 @@ struct PausedView: View {
     let why: Copier.Ending
 
     var body: some View {
-        let map = rescue.map, done = map.map { $0.size == 0 ? 0 : min(99, Int($0.done.total * 100 / $0.size)) } ?? 0
-        Headline(condition: .unread, symbol: why == .stopped ? "pause.circle" : "exclamationmark.triangle.fill", title: title, text: text)
+        let map = rescue.map, area = why == .gone ? RescueText.keepsDroppingOut(map, noun: rescue.noun, tryingAgain: rescue.tryingAgain) : nil, done = map.map { $0.size == 0 ? 0 : min(99, Int($0.done.total * 100 / $0.size)) } ?? 0
+        Headline(condition: .unread, symbol: why == .stopped ? "pause.circle" : "exclamationmark.triangle.fill", title: area?.title ?? title, text: area?.text ?? text)
         if let trouble = rescue.trouble { TroubleNote(trouble: trouble) }
         VStack(alignment: .leading, spacing: 7) {
             Text("**\(done)%** copied, \(ReportText.size(map?.done.total ?? 0)) of \(ReportText.size(rescue.size))")
             CellGauge(percent: done, meaning: "Copied so far")
         }
         .frame(maxWidth: 620, alignment: .leading)
+        if let area {
+            Button("Work With What We Have") { rescue.showFiles() }.buttonStyle(ActionButton())
+            Section(title: "Want to try for more?") {
+                Paragraph(area.next)
+                if let c = rescue.candidate, c.isCertain { Button("Go On Copying") { rescue.goOn(with: c.drive) }.controlSize(.large).padding(.top, 4) }
+            }
+        }
         if let c = rescue.candidate, !c.isCertain, why == .gone {
             Section(title: rescue.wasAway ? "Is this the same \(rescue.noun)?" : "Is it back already?") {
                 Paragraph("\(c.drive.title), \(c.drive.size), is connected. It has no serial number, so macsmart can’t tell whether it’s the same one.")
-                Button("It’s the Same, Go On") { rescue.goOn(with: c.drive) }.buttonStyle(ActionButton()).padding(.top, 4)
+                if area == nil {
+                    Button("It’s the Same, Go On") { rescue.goOn(with: c.drive) }.buttonStyle(ActionButton()).padding(.top, 4)
+                } else {
+                    Button("It’s the Same, Go On") { rescue.goOn(with: c.drive) }.controlSize(.large).padding(.top, 4)
+                }
             }
-        } else if let c = rescue.candidate {
+        } else if let c = rescue.candidate, area == nil {
             Button("Go On Copying") { rescue.goOn(with: c.drive) }.buttonStyle(ActionButton())
         }
-        Section(title: "Don’t want to wait?") {
-            Paragraph("macsmart can look for files in the part that was copied. You can go on copying afterwards.")
-            Button("Work With What We Have") { rescue.showFiles() }.controlSize(.large).padding(.top, 4)
+        if area == nil {
+            Section(title: "Don’t want to wait?") {
+                Paragraph("macsmart can look for files in the part that was copied. You can go on copying afterwards.")
+                Button("Work With What We Have") { rescue.showFiles() }.controlSize(.large).padding(.top, 4)
+            }
         }
     }
 

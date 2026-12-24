@@ -72,6 +72,11 @@ public struct SpanSet: Codable, Equatable, Sendable {
         return !r.isEmpty && i < spans.count && spans[i].offset < r.upperBound
     }
 
+    /// How much of `r` is in it.
+    public func total(in r: Range<UInt64>) -> UInt64 {
+        gaps(in: r).reduce(r.upperBound - r.lowerBound) { $0 - ($1.upperBound - $1.lowerBound) }
+    }
+
     /// What of `r` isn't in it.
     public func gaps(in r: Range<UInt64>) -> [Range<UInt64>] {
         var out: [Range<UInt64>] = [], at = r.lowerBound
@@ -111,15 +116,105 @@ public struct CopyMap: Codable, Equatable, Sendable {
     public var done = SpanSet()
     /// Failed once. They are tried again, in small pieces, when everything else is done.
     public var failed = SpanSet()
-    /// The device disappeared when these were read. They are tried again last of all.
+    /// The device disappeared when these were read. They are tried again only when the user asks for it:
+    /// each try can cost another replug.
     public var vanished = SpanSet()
+    /// Of those, the ones that did it again while the user had them tried again.
+    var retried = SpanSet()
+    /// The user stopped while these were being read, which can take minutes. They come last the next time.
+    var interrupted = SpanSet()
     /// Given up.
     public var unreadable = SpanSet()
 
     public init(device: Device, size: UInt64) { self.device = device; self.size = size }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try c.decode(Int.self, forKey: .schemaVersion)
+        device = try c.decode(Device.self, forKey: .device)
+        size = try c.decode(UInt64.self, forKey: .size)
+        frontier = try c.decode(UInt64.self, forKey: .frontier)
+        done = try c.decode(SpanSet.self, forKey: .done)
+        failed = try c.decode(SpanSet.self, forKey: .failed)
+        vanished = try c.decode(SpanSet.self, forKey: .vanished)
+        unreadable = try c.decode(SpanSet.self, forKey: .unreadable)
+        // Copies from before these two have none.
+        retried = try c.decodeIfPresent(SpanSet.self, forKey: .retried) ?? SpanSet()
+        interrupted = try c.decodeIfPresent(SpanSet.self, forKey: .interrupted) ?? SpanSet()
+    }
+
     /// Nothing is left to try.
     public var isComplete: Bool { done.union(unreadable).contains(0..<size) }
+
+    // MARK: Dropping out
+
+    /// Nobody has tried these yet.
+    func untried(in r: Range<UInt64>) -> [Range<UInt64>] { done.union(failed).union(vanished).union(interrupted).union(unreadable).gaps(in: r) }
+
+    /// Jumped over after a dropout, and there was one at the other end too.
+    var between: [Range<UInt64>] {
+        untried(in: 0..<size).filter { $0.lowerBound > 0 && vanished.contains($0.lowerBound - 1..<$0.lowerBound) && vanished.contains($0.upperBound..<$0.upperBound + 1) }
+    }
+
+    /// More than this between two dropouts can hold a lot that is fine, so it is looked into. In a dead area,
+    /// that costs a few replugs at most.
+    private var small: UInt64 { max(CopyMap.near, size / 8) }
+
+    /// Of what is between dropouts, what is most likely part of the same bad area. Left alone, like `vanished`.
+    var leftAlone: [Range<UInt64>] { between.filter { $0.upperBound - $0.lowerBound <= small } }
+
+    /// Everything was read that can be had without risking another dropout. More takes the user's word.
+    public var isSettled: Bool { failed.isEmpty && interrupted.isEmpty && untried(in: 0..<size).count == leftAlone.count }
+
+    /// It dropped out somewhere, and that is all that is missing now.
+    public var canTryAgain: Bool { isSettled && left > 0 }
+
+    /// Neither copied nor given up.
+    public var left: UInt64 { size - min(size, done.union(unreadable).total) }
+
+    /// Several dropouts with little that could be read between them.
+    public struct Dropouts: Equatable, Sendable {
+        public var count: Int
+        public var from, to: UInt64
+        /// "around 91%"
+        public func place(of size: UInt64) -> String {
+            func percent(_ at: UInt64) -> Int { size == 0 ? 0 : Int(Double(min(at, size)) / Double(size) * 100) }
+            let first = percent(from), last = percent(max(from, to == 0 ? 0 : to - 1))
+            return first == last ? "around \(first)%" : "between \(first)% and \(last)%"
+        }
+    }
+
+    /// Two dropouts with less than this between them belong together.
+    static let near: UInt64 = 64 << 20
+
+    /// The places where it dropped out, in groups.
+    private var groups: [Dropouts] {
+        var out: [Dropouts] = []
+        for s in vanished.spans {
+            for i in s.offset / Copier.chunk...(s.end - 1) / Copier.chunk {
+                let at = i * Copier.chunk, end = min(size, at + Copier.chunk)
+                if let last = out.last, last.to >= end { continue }
+                if let last = out.last, done.total(in: last.to..<at) < CopyMap.near {
+                    out[out.count - 1].count += 1
+                    out[out.count - 1].to = end
+                } else {
+                    out.append(Dropouts(count: 1, from: at, to: end))
+                }
+            }
+        }
+        return out
+    }
+
+    /// The area where it keeps dropping out, if there is one.
+    public var dropouts: Dropouts? { groups.filter { $0.count >= 3 }.max { $0.count < $1.count } }
+
+    /// How many dropouts there were lately, seen from `offset`.
+    func dropouts(before offset: UInt64) -> Int {
+        var earlier = self
+        earlier.vanished.remove(offset..<max(offset, size))
+        guard let last = earlier.groups.last, last.to <= offset, done.total(in: last.to..<offset) < CopyMap.near else { return 0 }
+        return last.count
+    }
 
     /// Contents don't count: a failing stick can give different ones each time.
     public func compare(_ other: Device, size: UInt64) -> Comparison {

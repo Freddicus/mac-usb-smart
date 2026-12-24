@@ -24,6 +24,8 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
 
     public struct Problem: Error, CustomStringConvertible, LocalizedError {
         public let description: String
+        /// What would help, for the Terminal.
+        public var command: String?
         public var errorDescription: String? { description }
     }
 
@@ -54,7 +56,8 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
     }
 
     /// An earlier copy, or any disk image. Without a map of ours, all of it counts as read.
-    public static func open(_ url: URL, live: ByteSource? = nil, limit: UInt64 = .max) throws -> DeviceCopy {
+    /// `asIs`: any file, whatever it looks like. Otherwise it has to be a raw image.
+    public static func open(_ url: URL, live: ByteSource? = nil, limit: UInt64 = .max, asIs: Bool = false) throws -> DeviceCopy {
         var mapFile: Data?
         do { mapFile = try Data(contentsOf: mapURL(for: url)) } catch let e as CocoaError where e.code == .fileReadNoSuchFile {} catch {
             throw Problem(description: "could not read \(mapURL(for: url).lastPathComponent), which says which parts of the copy are good: \(error.localizedDescription)")
@@ -64,6 +67,7 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
         var st = stat()
         guard fstat(fd, &st) == 0, st.st_mode & S_IFMT == S_IFREG else {
             Darwin.close(fd)
+            if st.st_mode & S_IFMT == S_IFDIR, let p = PackedImage(url, isFolder: true) { throw Problem(description: p.advice, command: p.command) }
             throw Problem(description: "\(url.lastPathComponent) is not a file")
         }
         if let mapFile {
@@ -72,6 +76,19 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
                 throw Problem(description: "the notes beside \(url.lastPathComponent) can't be read, so it isn't clear which parts of the copy are good. Remove \(mapURL(for: url).lastPathComponent) to use the copy as if all of it were")
             }
             return DeviceCopy(url: url, fd: fd, map: map, hasMap: true, live: live, limit: limit)
+        }
+        guard st.st_size > 0 || asIs else {
+            Darwin.close(fd)
+            throw Problem(description: "\(url.lastPathComponent) is empty")
+        }
+        func bytes(at offset: off_t) -> [UInt8] {
+            var b = [UInt8](repeating: 0, count: 512)
+            let n = pread(fd, &b, 512, offset)
+            return Array(b.prefix(max(0, n)))
+        }
+        if !asIs, let p = PackedImage(url, head: bytes(at: 0), tail: bytes(at: max(0, st.st_size - 512))) {
+            Darwin.close(fd)
+            throw Problem(description: p.advice, command: p.command)
         }
         var map = CopyMap(device: .init(name: url.lastPathComponent, kind: "disk image", key: nil), size: UInt64(st.st_size))
         map.done.insert(0..<map.size)
@@ -99,10 +116,10 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
     // MARK: Copying
 
     /// Copies what is missing. See `Copier` for the order.
-    public func fill(from source: ByteSource, cancelled: () -> Bool = { false }, progress: (Copier.Progress) -> Void = { _ in }) -> Copier.Ending {
+    public func fill(from source: ByteSource, tryingAgain: Bool = false, cancelled: () -> Bool = { false }, progress: (Copier.Progress) -> Void = { _ in }) -> Copier.Ending {
         var working = map
         var saved = ProcessInfo.processInfo.systemUptime
-        let ending = Copier.run(from: source, map: &working, write: { [self] at, bytes in lock.withLock { store(at, bytes) } }, cancelled: cancelled) { p in
+        let ending = Copier.run(from: source, map: &working, tryingAgain: tryingAgain, write: { [self] at, bytes in lock.withLock { store(at, bytes) } }, cancelled: cancelled) { p in
             progress(p)
         } checkpoint: { [self] m in
             let now = ProcessInfo.processInfo.systemUptime

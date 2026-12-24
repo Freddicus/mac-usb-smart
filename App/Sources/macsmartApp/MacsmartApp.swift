@@ -43,7 +43,7 @@ struct MacsmartApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Open Saved Report…") { model.chooseFolder() }.keyboardShortcut("o")
-                Button("Rescue Files from a Copy…") { model.chooseCopy() }.keyboardShortcut("o", modifiers: [.command, .shift])
+                Button("Rescue Files from a Disk Image…") { model.chooseCopy() }.keyboardShortcut("o", modifiers: [.command, .shift])
                 Button("Show Report in Finder") { model.revealReport() }.disabled(!model.canReveal)
             }
             CommandMenu("Drive") { DriveCommands(model: model) }
@@ -82,9 +82,28 @@ struct DriveCommands: View {
     }
 }
 
+/// While a file is held over the window.
+struct DropHint: View {
+    var body: some View {
+        ZStack {
+            Rectangle().fill(.regularMaterial)
+            VStack(spacing: 10) {
+                Image(systemName: "externaldrive.badge.plus").font(.system(size: 40)).foregroundStyle(Theme.action)
+                Text("Drop a disk image to look for its files").font(.title2.weight(.semibold)).foregroundStyle(Theme.ink)
+                Text("Nothing in it is changed.").foregroundStyle(Theme.secondary)
+            }
+            .padding(.horizontal, 36).padding(.vertical, 26)
+            .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 14))
+            RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.action, style: StrokeStyle(lineWidth: 2, dash: [8, 6])).padding(16)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
 struct MainWindow: View {
     @EnvironmentObject private var model: AppModel
     @State private var copied = false
+    @State private var isTargeted = false
 
     var body: some View {
         NavigationSplitView {
@@ -96,6 +115,8 @@ struct MainWindow: View {
                 .toolbar { toolbar }
         }
         .frame(minWidth: 760, minHeight: 520)
+        .dropDestination(for: URL.self) { urls, _ in model.take(dropped: urls) } isTargeted: { isTargeted = $0 }
+        .overlay { if isTargeted { DropHint() } }
         .tint(Theme.button)
         .sheet(item: $model.readings) { ReadingsView(report: $0.report) }
         .confirmationDialog("Run the extended test?", isPresented: $model.confirmingExtendedTest, presenting: model.selectedDrive) { drive in

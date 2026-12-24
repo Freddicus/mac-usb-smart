@@ -82,7 +82,7 @@ extension Rescue {
         var state = item.state
         if missing { state = .incomplete } else if state == .notRead {
             // It was read once. What is looked at now is the file on the Mac.
-            guard let written = try? DeviceCopy.open(draft.url) else { throw SaveProblem.system("could not read it back") }
+            guard let written = try? DeviceCopy.open(draft.url, asIs: true) else { throw SaveProblem.system("could not read it back") }
             state = Rescue.examine(written, name: item.name, size: item.size, guessed: item.guessed, deleted: item.deleted, cut: false, there: true).state
         }
         return Saved(item: item.id, url: try Rescue.place(draft.url, item.unnamed ? ["Without a Name"] : item.folder, item.name, state, in: folder), state: state)

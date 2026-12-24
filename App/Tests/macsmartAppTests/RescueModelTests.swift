@@ -211,7 +211,11 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     b.card.set()
     b.replug(as: 9)
     await b.until { b.rescue.summary != nil }
-    #expect(b.requests == [5, 9] && b.rescue.items.count == 8 && b.rescue.summary?.unread == 0)
+    // The place where it dropped out is left alone until the user wants it.
+    #expect(b.requests == [5, 9] && b.rescue.items.count == 7 && b.rescue.summary?.unread == 1 << 20)
+    #expect(RescueText.notices(b.rescue.situation!).first?.action == .tryAgain)
+    b.rescue.tryAgain(with: try #require(b.rescue.candidate).drive)
+    await b.until { b.rescue.phase == .gallery && b.rescue.summary?.unread == 0 && b.rescue.items.count == 8 }
     // Nothing that was read before was read again.
     #expect(b.card.reads.filter { $0.lowerBound < 3 << 20 }.count == 3)
 }
@@ -234,7 +238,8 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     let s = b.rescue.situation!
     #expect(RescueText.notices(s).first?.action == .goOn)
     b.rescue.goOn(with: b.rescue.candidate!.drive)
-    await b.until { b.rescue.phase == .gallery && b.rescue.summary != nil && b.rescue.items.count == 8 }
+    await b.until { b.rescue.phase == .gallery && b.rescue.summary != nil && b.rescue.items.count == 7 }
+    #expect(b.rescue.map?.isSettled == true)
 }
 
 @MainActor @Test func anotherCardIsNotTakenForTheSame() async {
@@ -427,4 +432,110 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     try Data().write(to: one)
     #expect(RescueCopies.newURL(in: d, name: "../USB: Stick", size: "8 GB", date: day).lastPathComponent.hasSuffix("2027-01-15 2.img"))
     #expect(RescueCopies.fits(10, free: 5_000_000_010) && !RescueCopies.fits(11, free: 5_000_000_010) && !RescueCopies.fits(1, free: nil))
+}
+
+@MainActor @Test func aCardThatKeepsDroppingOutIsGivenARestAndTriedAgainOnRequest() async throws {
+    let b = Bench()
+    b.card.set(fatal: (3 << 20)..<(7 << 20))
+    b.begin(copy: true)
+    for n in 1...3 as ClosedRange<UInt64> {
+        await b.until { b.rescue.phase == .paused(.gone) && b.links == n }
+        let advice = RescueText.keepsDroppingOut(b.rescue.map, noun: "memory card")
+        #expect((advice != nil) == (n == 3))
+        if n == 3 { #expect(advice?.text.contains("3 times between 37% and 87%") == true) }
+        b.replug(as: Int(8 + n))
+    }
+    // After the third replug nothing is left but that area, and it isn't touched by itself.
+    await b.until { b.rescue.phase == .gallery && b.rescue.summary != nil }
+    #expect(b.rescue.items.count == 4 && b.rescue.summary?.unread == 4 << 20 && b.rescue.map?.isSettled == true)
+    #expect(RescueText.notices(b.rescue.situation!).first?.action == .tryAgain)
+    let before = b.card.count
+    b.card.set()
+    b.rescue.tryAgain(with: try #require(b.rescue.candidate).drive)
+    await b.until { b.rescue.phase == .gallery && b.rescue.summary != nil && b.rescue.items.count == 8 }
+    #expect(b.rescue.map?.isComplete == true)
+    #expect(b.card.reads[before...].allSatisfy { $0.lowerBound >= 3 << 20 && $0.upperBound <= 7 << 20 })
+}
+
+@MainActor @Test func aSettledCopyIsUsedWithoutTheCard() async throws {
+    let b = Bench()
+    b.card.set(fatal: (3 << 20)..<(3 << 20) + 512)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .paused(.gone) }
+    b.replug(as: 9)
+    await b.until { b.rescue.phase == .gallery && b.rescue.summary != nil }
+    await b.model.closeRescue()
+    await b.until { b.open == 0 }
+    b.model.startRescue(b.model.drives[0])
+    let earlier = try #require(b.rescue.earlier.first), links = b.links
+    #expect(earlier.map.isSettled && !earlier.map.isComplete)
+    b.rescue.use(earlier)
+    await b.until { b.rescue.summary != nil }
+    #expect(b.links == links && b.rescue.items.count == 7)
+}
+
+@MainActor @Test func anImageCanBeDroppedOnTheWindow() async throws {
+    let b = Bench(), image = b.folder.appendingPathComponent("brought along.img")
+    try FileManager.default.createDirectory(at: b.folder, withIntermediateDirectories: true)
+    let card = Card.full()
+    guard case .data(let bytes) = card.read(0, Int(card.size)) else { return }
+    try Data(bytes).write(to: image)
+    #expect(!b.model.take(dropped: []) && !b.model.take(dropped: [image, image]))
+    #expect(!b.model.take(dropped: [URL(string: "https://example.com/card.img")!]))
+    #expect(b.model.rescue == nil)
+    #expect(b.model.take(dropped: [image]))
+    await b.until { b.model.rescue?.summary != nil }
+    #expect(b.rescue.items.count == 8 && b.rescue.copy == image && !b.rescue.isOurCopy && b.model.selection == .rescue)
+}
+
+@Test func aRetryIsOnlyOfferedWhereItDroppedOut() {
+    // Plain bad places: nothing dropped out, and nothing is left to try.
+    var s = RescueText.Situation(noun: "flash drive", summary: Rescue.Summary(searchedByContent: true))
+    s.summary.unread = 65536
+    let plain = RescueText.notices(s).first
+    #expect(plain?.text.contains("dropped out") == false && plain?.action == nil)
+    s.canTryAgain = true; s.canGoOn = true
+    #expect(RescueText.notices(s).first?.action == .tryAgain)
+}
+
+@MainActor @Test func whileTryingAgainTheAdviceSaysWhatItCosts() async throws {
+    let b = Bench()
+    b.card.set(fatal: (3 << 20)..<(3 << 20) + 512)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .paused(.gone) }
+    b.replug(as: 9)
+    await b.until { b.rescue.phase == .gallery && b.rescue.summary != nil }
+    b.rescue.tryAgain(with: try #require(b.rescue.candidate).drive)
+    await b.until { b.rescue.phase == .paused(.gone) }
+    #expect(b.rescue.tryingAgain)
+    let advice = RescueText.keepsDroppingOut(b.rescue.map, noun: "memory card", tryingAgain: true)
+    #expect(advice?.title == "The memory card dropped out again" && advice?.next.contains("another replug") == true && advice?.next.contains("skips more") == false)
+    b.rescue.showFiles()
+    #expect(!b.rescue.tryingAgain)
+}
+
+@MainActor @Test func anOpenRescueIsNotGivenUpForAStrayFile() async throws {
+    let b = Bench(), image = b.folder.appendingPathComponent("other.img"), junk = b.folder.appendingPathComponent("junk.zip")
+    b.begin(copy: false)
+    await b.until { b.rescue.summary != nil }
+    let open = b.rescue
+    guard case .data(let bytes) = Card.full().read(0, 8 << 20) else { return }
+    try FileManager.default.createDirectory(at: b.folder, withIntermediateDirectories: true)
+    try Data(bytes).write(to: image)
+    try Data([0x50, 0x4B, 3, 4] + [UInt8](repeating: 0, count: 600)).write(to: junk)
+    var asked = 0, complaints = 0
+    b.model.complain = { _, _ in complaints += 1 }
+    b.model.confirmReplacing = { _ in asked += 1; return false }
+    // Can't be opened: says so, and that's all.
+    b.model.rescue(from: junk)
+    #expect(complaints == 1 && asked == 0)
+    // Could be opened, but the user would rather keep the other one.
+    b.model.rescue(from: image)
+    #expect(asked == 1)
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    #expect(b.rescue === open && !open.isClosed)
+    b.model.confirmReplacing = { _ in true }
+    b.model.rescue(from: image)
+    await b.until { b.rescue !== open && b.rescue.summary != nil }
+    #expect(open.isClosed && b.rescue.copy == image)
 }

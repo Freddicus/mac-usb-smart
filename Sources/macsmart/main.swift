@@ -147,9 +147,10 @@ usage:
   sudo macsmart rescue diskN [--copy FILE] [--to DIR] [options]
   macsmart rescue FILE [--to DIR] [options]
       Get files off a card or drive that macOS can't open. Nothing is ever written to it. FILE is a
-      copy made with --copy, or any other image of a disk. Without --to, it lists what it finds.
+      copy made with --copy, or any other raw image of a disk. Without --to, it lists what it finds.
       --copy FILE           copy all of it first, and work from the copy: best for a failing one.
                             The same command again goes on with an unfinished copy.
+      --try-again           with --copy: also try the places where the device dropped out before
       --to DIR              save the files there. Existing files are never replaced.
       --by-content          also look for files that no folder mentions, which reads all of it
                             (with a copy, that is always done)

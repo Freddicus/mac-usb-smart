@@ -223,7 +223,7 @@ private func film(lengths: Int = 4, open: Bool = false) -> [UInt8] {
     map.done.remove(place)
     map.vanished.insert(place)
     map.frontier = s.size
-    #expect(Copier.run(from: s, map: &map, write: { _, _ in .ok }, cancelled: { s.stopped }) == .stopped)
+    #expect(Copier.run(from: s, map: &map, tryingAgain: true, write: { _, _ in .ok }, cancelled: { s.stopped }) == .stopped)
     #expect(map.unreadable.isEmpty && map.vanished == SpanSet(place))
 }
 

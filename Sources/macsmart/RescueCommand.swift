@@ -9,12 +9,13 @@ import MacSmartRescue
 
 func cmdRescue(_ args: ArraySlice<String>) {
     var name: String?, copyPath: String?, target: String?
-    var json = false, byContent = false, lowResolution = false
+    var json = false, byContent = false, lowResolution = false, tryingAgain = false
     var it = args.makeIterator()
     while let a = it.next() {
         switch a {
         case "--copy": guard let v = it.next(), !v.isEmpty else { fail("--copy needs a file name, like card.img", code: 2) }; copyPath = v
         case "--to": guard let v = it.next(), !v.isEmpty else { fail("--to needs a folder", code: 2) }; target = v
+        case "--try-again": tryingAgain = true
         case "--by-content": byContent = true
         case "--low-resolution": lowResolution = true
         case "--json": json = true
@@ -28,6 +29,8 @@ func cmdRescue(_ args: ArraySlice<String>) {
     let isDevice = isDiskName(name) && !FileManager.default.fileExists(atPath: name)
     if !isDevice, copyPath != nil { fail("--copy goes with a disk. \(name) is a file already", code: 2) }
 
+    if tryingAgain, copyPath == nil { fail("--try-again goes with --copy: it tries the places again that are missing from the copy", code: 2) }
+
     var served: ServedSource?, source: DeviceCopy, direct = false, scratch: URL?, label = name
     if isDevice {
         // The user's rights come back before anything on the device is looked at, and before any file is made.
@@ -38,7 +41,7 @@ func cmdRescue(_ args: ArraySlice<String>) {
         let known = CopyMap.Device(name: device.name, kind: device.kind.rawValue, key: device.mediumSerial)
         installSignalHandlers()
         if let copyPath {
-            source = copyDevice(s, known, label, to: URL(fileURLWithPath: copyPath), goOn: target != nil || !json)
+            source = copyDevice(s, known, label, to: URL(fileURLWithPath: copyPath), tryingAgain: tryingAgain, target: target)
         } else {
             direct = true
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-\(UUID().uuidString)")
@@ -54,7 +57,7 @@ func cmdRescue(_ args: ArraySlice<String>) {
         // It takes no root to read a file, and what is in it can't be trusted either.
         dropRoot()
         installSignalHandlers()
-        do { source = try DeviceCopy.open(URL(fileURLWithPath: name)) } catch { fail("\(error)", code: 2) }
+        do { source = try DeviceCopy.open(URL(fileURLWithPath: name)) } catch { fail(explain(error), code: 2) }
     }
     let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "rescuing files")
     func leave(_ code: Int32) -> Never {
@@ -125,6 +128,19 @@ private final class StatusLine {
     }
 }
 
+/// With the command that helps, if there is one.
+private func explain(_ error: Error) -> String {
+    "\(error)" + ((error as? DeviceCopy.Problem)?.command.map { ":\n  \($0)" } ?? "")
+}
+
+/// As a shell wants it. Left alone if it is plain.
+private func shellQuoted(_ s: String) -> String {
+    let plain = !s.isEmpty && s.utf8.allSatisfy { c in
+        (0x30...0x39).contains(c) || (0x41...0x5A).contains(c) || (0x61...0x7A).contains(c) || "/._-+,:@%".utf8.contains(c)
+    }
+    return plain ? s : PackedImage.quoted(s)
+}
+
 // MARK: Root
 
 /// Whose rights to go on with, and that has to be somebody else than root.
@@ -193,7 +209,7 @@ private func isTestImage(_ name: String) -> Bool {
 
 // MARK: Copying
 
-private func copyDevice(_ s: ServedSource, _ known: CopyMap.Device, _ label: String, to url: URL, goOn: Bool) -> DeviceCopy {
+private func copyDevice(_ s: ServedSource, _ known: CopyMap.Device, _ label: String, to url: URL, tryingAgain: Bool, target: String?) -> DeviceCopy {
     let copy: DeviceCopy
     do {
         if FileManager.default.fileExists(atPath: url.path) {
@@ -217,14 +233,14 @@ private func copyDevice(_ s: ServedSource, _ known: CopyMap.Device, _ label: Str
                 status("The copy may need up to \(Fmt.bytes(s.size)), and \(Fmt.bytes(UInt64(max(0, free)))) are free. Empty areas take no room, so it may still fit.")
             }
         }
-    } catch { fail("\(error)") }
+    } catch { fail(explain(error)) }
 
     status("Copying \(label) to \(url.path). Nothing is written to the device. Ctrl-C stops it, and the same command goes on later.")
     let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "copying a device")
     defer { ProcessInfo.processInfo.endActivity(awake) }
     let line = StatusLine(), started = ProcessInfo.processInfo.systemUptime, before = copy.map.done.total
     var badShown: UInt64 = 0
-    let ending = copy.fill(from: s, cancelled: { cancellation.cancelled }) { p in
+    let ending = copy.fill(from: s, tryingAgain: tryingAgain, cancelled: { cancellation.cancelled }) { p in
         let elapsed = ProcessInfo.processInfo.systemUptime - started, new = p.done - min(p.done, before)
         var text = "\(p.size == 0 ? 100 : p.done * 100 / p.size)% copied"
         if elapsed > 5, new > 0, !p.retrying { text += ", about \(ReadCheckReport.duration(elapsed / Double(new) * Double(p.size - p.done))) left" }
@@ -234,14 +250,36 @@ private func copyDevice(_ s: ServedSource, _ known: CopyMap.Device, _ label: Str
         line.show(text)
     }
     line.end()
-    let again = "Run the same command again to go on."
+    let again = "Run the same command again to go on.", map = copy.map
+    let percent = map.size == 0 ? 100 : Int(Double(map.done.total) / Double(map.size) * 100)
     switch ending {
+    case .finished where !map.isComplete:
+        let place = map.dropouts.map { " (\($0.place(of: map.size)))" } ?? ""
+        status("""
+        \(percent)% is copied. \(Fmt.bytes(map.left)) were left out: where the device dropped out\(place), and what lies between those places. Going on with what there is.
+        To try those places too, add --try-again. Each try can make it drop out once more. Don't use this device for anything you want to keep.
+        """)
+        return copy
     case .finished:
         status(badShown > 0 || !copy.map.unreadable.isEmpty ? "Copied, but \(Fmt.bytes(copy.map.unreadable.total)) could not be read. Don't use this device for anything you want to keep." : "All of it is copied.")
         return copy
     case .stopped: copy.close(); s.close(); status("Stopped at \(copy.map.done.total * 100 / max(1, s.size))%. \(again)"); exit(130)
     case .gone:
         copy.close(); s.close()
+        if tryingAgain {
+            fail("""
+            the device dropped out again. \(percent)% is copied. Each of those places can cost another replug, so stop whenever you like, and save the files from what there is:
+              macsmart rescue \(shellQuoted(url.path)) --to \(shellQuoted(target ?? "Rescued"))
+            To go on: unplug the device, wait ten seconds, plug it back in, and run the same command again. It goes on with the next place (the disk may have another number then, see `macsmart list`).
+            """, code: 5)
+        }
+        if let area = map.dropouts {
+            fail("""
+            the device keeps dropping out \(area.place(of: map.size)): \(area.count) times so far. \(percent)% is copied, and more may not come. Save the files from that first. It takes no sudo and not the device:
+              macsmart rescue \(shellQuoted(url.path)) --to \(shellQuoted(target ?? "Rescued"))
+            To go on afterwards: unplug the device, wait ten seconds, plug it back in, and run the same command again. It skips more of that area each time (the disk may have another number then, see `macsmart list`).
+            """, code: 5)
+        }
         fail("the device stopped responding. Unplug it, wait ten seconds, plug it back in, and run the same command again: it goes on where it stopped (the disk may have another number then, see `macsmart list`). Or work with what there is: macsmart rescue \(url.path)", code: 5)
     case .noSpace: copy.close(); s.close(); fail("the disk is full. What was copied is kept. Make room, or move the copy and the file beside it to a bigger disk. \(again)", code: 5)
     case .tooLarge: copy.close(); s.close(); fail("the disk with \(url.lastPathComponent) can't hold files this big (FAT32 stops at 4 GB). Choose another disk", code: 5)

@@ -2,6 +2,7 @@ import AppCore
 import AppKit
 import MacSmartCore
 import MacSmartDevices
+import MacSmartRescue
 import SwiftUI
 
 @MainActor final class AppModel: ObservableObject {
@@ -522,6 +523,9 @@ import SwiftUI
     func rescue(from copy: URL) {
         if let rescue {
             guard rescue.copy != copy, !rescue.isBusy else { return selection = .rescue }
+            // Nothing that is open is given up for a file that can't be opened, or without asking.
+            do { try DeviceCopy.open(copy).close() } catch { return complain(copy, error) }
+            guard rescue.phase == .choosing || confirmReplacing(rescue) else { return }
             Task {
                 await closeRescue()
                 self.rescue(from: copy)
@@ -531,16 +535,46 @@ import SwiftUI
         do {
             show(try RescueModel(copy: copy, reader: reader, copies: copies) { [weak self] in self?.devices.groups().flatMap(\.drives) ?? [] })
         } catch {
-            let alert = NSAlert()
-            alert.messageText = "“\(copy.lastPathComponent)” can’t be opened"
-            alert.informativeText = ReportText.sentence(error.localizedDescription)
-            alert.runModal()
+            complain(copy, error)
         }
+    }
+
+    /// Asks before the open rescue makes room for another. The tests answer for the user.
+    lazy var confirmReplacing: (RescueModel) -> Bool = { rescue in
+        let alert = NSAlert()
+        alert.messageText = "Close the rescue of “\(rescue.name)”?"
+        alert.informativeText = rescue.isDirect
+            ? "What was read from the \(rescue.noun) so far is thrown away, and would have to be read again. Files you saved stay."
+            : "The copy and the files you saved stay. You can open the copy again at any time."
+        alert.addButton(withTitle: "Close It")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    /// Why an image can't be opened. The command that helps can be long, so it can be copied.
+    lazy var complain: (URL, Error) -> Void = { image, error in
+        let alert = NSAlert(), command = (error as? DeviceCopy.Problem)?.command
+        alert.messageText = "“\(image.lastPathComponent)” can’t be opened"
+        alert.informativeText = ReportText.sentence(error.localizedDescription) + (command.map { "\n\nIn Terminal:\n\($0)" } ?? "")
+        alert.addButton(withTitle: "OK")
+        if command != nil { alert.addButton(withTitle: "Copy Command") }
+        if alert.runModal() == .alertSecondButtonReturn, let command {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(command, forType: .string)
+        }
+    }
+
+    /// Files dropped on the window. One image at a time.
+    func take(dropped urls: [URL]) -> Bool {
+        guard urls.count == 1, let url = urls.first, url.isFileURL else { return false }
+        // Not while the drop is still going on: this can show an alert.
+        DispatchQueue.main.async { self.rescue(from: url) }
+        return true
     }
 
     func chooseCopy() {
         let panel = NSOpenPanel()
-        panel.message = "Choose a copy of a card or drive, like the .img files that macsmart makes."
+        panel.message = "Choose an image of a card or drive: a copy that macsmart made, or a raw one from another program (.img, .dd, .raw)."
         panel.prompt = "Open"
         if panel.runModal() == .OK, let url = panel.url { rescue(from: url) }
     }

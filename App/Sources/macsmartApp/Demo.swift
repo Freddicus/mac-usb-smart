@@ -47,19 +47,19 @@ private extension DriveReport {
 /// Screens: healthy, unread, watch, failing, unknown, reading, testing, approval, privacy, error, empty, readings,
 /// and with a flash drive and two cards: stick, card, reader, checking, checked, damaged.
 /// "settings" is the Settings window, with the usual choices.
-/// Getting files off a card: offer, choice, copying, gone, gallery, list, saved, direct. They need MACSMART_IMAGE, a
+/// Getting files off a card: offer, choice, copying, gone, keeps, gallery, list, saved, direct. They need MACSMART_IMAGE, a
 /// made-up card from Scripts/demo-card.swift, and go through the same code as a real one.
 /// "unreadable" is a drive with a healthy report that a check couldn't read all of.
 @MainActor final class Demo: DeviceSource, DriveReader {
     let screen: String
     let fixtures: URL
     private static var settings: NSWindow?
-    private static let rescues = ["offer", "choice", "copying", "gone", "gallery", "list", "saved", "direct"]
+    private static let rescues = ["offer", "choice", "copying", "gone", "keeps", "gallery", "list", "saved", "direct"]
     private var isRescue: Bool { Demo.rescues.contains(screen) }
     private var image: URL { URL(fileURLWithPath: ProcessInfo.processInfo.environment["MACSMART_IMAGE"] ?? "") }
     /// The gallery is about what is on the image, and the other screens about a card as people have them.
     private var cardSize: UInt64 {
-        guard !["offer", "choice", "copying", "gone"].contains(screen), let size = try? FileManager.default.attributesOfItem(atPath: image.path)[.size] as? UInt64 else { return 7_948_206_080 }
+        guard !["offer", "choice", "copying", "gone", "keeps"].contains(screen), let size = try? FileManager.default.attributesOfItem(atPath: image.path)[.size] as? UInt64 else { return 7_948_206_080 }
         return size
     }
     private var hasMedia: Bool { isRescue || ["stick", "card", "reader", "checking", "checkingcard", "checked", "damaged"].contains(screen) }
@@ -194,6 +194,15 @@ private extension DriveReport {
         guard let rescue = model.rescue, screen != "choice" else { return }
         rescue.wantsCopy = screen != "direct"
         rescue.start()
+        if screen == "keeps" {
+            Task {
+                // Three dropouts in one area.
+                for _ in 0..<2 {
+                    while rescue.phase != .paused(.gone) { try? await Task.sleep(nanoseconds: 20_000_000) }
+                    if let c = rescue.candidate { rescue.goOn(with: c.drive) }
+                }
+            }
+        }
         guard ["list", "saved", "gallery"].contains(screen) else { return }
         Task {
             while rescue.summary == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
@@ -275,8 +284,8 @@ private extension DriveReport {
     func stop() {}
     func stopLinking() {}
     func link(disk: UInt16) async -> LinkReply {
-        let real = !["copying", "gone"].contains(screen)
-        return .open(DeviceLink(source: Pretend(size: cardSize, image: real ? try? DeviceCopy.open(image) : nil, goes: screen == "gone")) {})
+        let real = !["copying", "gone", "keeps"].contains(screen)
+        return .open(DeviceLink(source: Pretend(size: cardSize, image: real ? try? DeviceCopy.open(image) : nil, goes: ["gone", "keeps"].contains(screen))) {})
     }
     func run(_ request: HelperRequest, progress: @escaping @MainActor (String) -> Void) async -> HelperReply {
         if request.operation == .check {

@@ -82,6 +82,8 @@ Percent, time left, unreadable areas, and **Stop**. Stopping keeps the copy, and
 
 If the device disappears: "The stick stopped responding. Unplug it, wait ten seconds and plug it back in. We'll carry on where it stopped." **Work With What We Have** is always there.
 
+After three dropouts in one area, that is the main button, and the screen says where the area is. *(added on 2026-12-24, after a stick dropped out at 91% again and again)*
+
 ### 4. The gallery
 
 - Tabs: **Photos**, **Videos**, **Other Files**. A list view shows folders where the names survived.
@@ -163,11 +165,14 @@ A copy is a plain `.img` plus a small map file beside it, `<name>.img.macsmart`,
 - **Order:**
   1. Front to back, 1 MiB at a time. After a failed read, note it and skip ahead 1 MiB, doubling up to 64 MiB while reads keep failing.
   2. The skipped areas, from the back to the front.
-  3. The places where the device disappeared, last, in 64 KiB pieces, once each.
-- **After a disconnect,** the same device is waited for and reading goes on past that spot.
+  3. What failed, in 64 KiB pieces, and never in the direction that leads away from a dropout into the bad area.
+  4. A place where the user stopped a read that took too long. That is no dropout.
+  5. Only when the user asks for it: what was left alone between dropouts, then the places where the device disappeared, once each.
+- **After a disconnect,** the same device is waited for and reading goes on past that spot. *(changed on 2026-12-24)* A single dropout skips 1 MiB. If there were others with less than 64 MiB read between them, the step doubles, from 2 up to 64 MiB. After seven, the rest is read from the end. What was jumped over is read from the back; if that makes the device drop out too, the remainder is left alone, unless it is more than an eighth of the device: then it is probed from its middle, because it may be fine. A bad area then costs at most about fifteen replugs, and not one for each MiB (`whateverIsBrokenTheCopyKeepsItsPromises` tries 300 random patterns).
+- **How it knows:** from the places in the map alone, so copies made before this work too.
 - **Is it the same device?** Size, name and serial number must match. Without a serial number, the user is asked. Contents aren't compared, because a failing stick can return different data each time. That was seen on the failing drive above.
 - **Nothing is read twice** unless it failed, or no longer fits. In direct mode, what was read is kept in the same kind of sparse file, up to 2 GB or half of the free space, whichever is less *(my call)*. When that is full, what is read next isn't kept. The folder lists come first, so they stay. It is thrown away at the end unless the user switches to a copy.
-- **A copy can come from elsewhere.** An `.img` with no map is treated as fully read.
+- **A copy can come from elsewhere.** An `.img` with no map is treated as fully read. Packed images (compressed or encrypted ones from macOS, EnCase, common archives, virtual machines) are refused with advice: searched as they are, they would look like an empty card. *(added on 2026-12-24)*
 - `ReadCheck` stays as it is. The new reader is separate, because it has another goal.
 
 ### Finding files

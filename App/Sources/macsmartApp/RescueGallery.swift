@@ -87,6 +87,7 @@ private struct Notices: View {
         case .searchAll: Button("Search All of It") { rescue.searchEverything() }.disabled(rescue.isSearching || rescue.saving != nil || rescue.isLost)
         case .makeCopy: Button("Make a Copy…") { chooseCopyPlace() }.disabled(rescue.saving != nil)
         case .goOn: if let c = rescue.candidate { Button("Go On Copying") { rescue.goOn(with: c.drive) }.disabled(rescue.saving != nil) }
+        case .tryAgain: if let c = rescue.candidate { Button("Try Those Places Again") { rescue.tryAgain(with: c.drive) }.disabled(rescue.saving != nil) }
         case nil: if rescue.isLost, let c = rescue.candidate { Button(c.isCertain ? "Go On" : "Go On With \(c.drive.title)") { rescue.goOn(with: c.drive) }.disabled(rescue.saving != nil) }
         }
     }

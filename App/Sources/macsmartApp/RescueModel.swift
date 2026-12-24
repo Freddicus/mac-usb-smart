@@ -104,6 +104,8 @@ import MacSmartRescue
     private(set) var isClosed = false
     /// Since the device was lost: it was seen to be gone.
     @Published private(set) var wasAway = false
+    /// Also the places where the device dropped out before. Until the copy ends, or the user has enough.
+    @Published private(set) var tryingAgain = false
 
     init(_ drive: DriveInfo, reader: DriveReader, copies: RescueCopies, look: @escaping () -> [DriveInfo]) {
         self.drive = drive
@@ -149,7 +151,7 @@ import MacSmartRescue
     /// nil while it is still searching.
     var situation: RescueText.Situation? {
         guard let summary, stage == nil else { return isLost ? .init(noun: noun, summary: .init(), isDirect: true, isLost: true) : nil }
-        return .init(noun: noun, summary: summary, isEmpty: items.isEmpty, isDirect: isDirect, isLost: isLost, isFailing: isFailing, canGoOn: candidate != nil)
+        return .init(noun: noun, summary: summary, isEmpty: items.isEmpty, isDirect: isDirect, isLost: isLost, isFailing: isFailing, canGoOn: candidate != nil, canTryAgain: map?.canTryAgain == true)
     }
 
     /// Copies of this very device, or of one just like it.
@@ -245,7 +247,14 @@ import MacSmartRescue
         }
     }
 
-    /// An earlier copy with nothing left to read.
+    /// The places that were left out, because the device dropped out there.
+    func tryAgain(with drive: DriveInfo) {
+        guard !isBusy, link == nil, !isDirect else { return }
+        tryingAgain = true
+        goOn(with: drive)
+    }
+
+    /// An earlier copy with nothing left to read, or nothing that is easy to read.
     func use(_ earlier: RescueCopy) {
         guard phase == .choosing else { return }
         do { source = try DeviceCopy.open(earlier.url) } catch {
@@ -321,9 +330,9 @@ import MacSmartRescue
         started = Date()
         doneBefore = source.map.done.total
         progress = nil
-        let flag = flag, latest = Latest<Copier.Progress> { [weak self] in if self?.phase == .copying { self?.progress = $0 } }
+        let flag = flag, again = tryingAgain, latest = Latest<Copier.Progress> { [weak self] in if self?.phase == .copying { self?.progress = $0 } }
         let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "Copying a device")
-        let ending: Copier.Ending = await away { source.fill(from: link.source, cancelled: { flag.isSet }) { latest.put($0) } }
+        let ending: Copier.Ending = await away { source.fill(from: link.source, tryingAgain: again, cancelled: { flag.isSet }) { latest.put($0) } }
         ProcessInfo.processInfo.endActivity(awake)
         hangUp()
         guard !isClosed else { return }
@@ -338,7 +347,11 @@ import MacSmartRescue
             wasAway = false
             isFailing = true
             findDevice()
-            tell?("The \(noun) stopped responding", "Unplug \(name), wait ten seconds and plug it back in.")
+            if let advice = RescueText.keepsDroppingOut(source.map, noun: noun, tryingAgain: again) {
+                tell?(advice.title, "You can save the files that macsmart has so far.")
+            } else {
+                tell?("The \(noun) stopped responding", "Unplug \(name), wait ten seconds and plug it back in.")
+            }
         default:
             phase = .paused(stopped && ending == .gone ? .stopped : ending)
             findDevice()
@@ -358,6 +371,7 @@ import MacSmartRescue
     func showFiles() {
         guard source != nil, !isClosed else { return }
         phase = .gallery
+        tryingAgain = false
         candidate = nil
         findDevice()
         search()

@@ -70,20 +70,24 @@ private func copyAll(_ device: PretendDevice, _ map: inout CopyMap, write: @esca
     #expect(Array(forward) == [8, 10, 13, 18, 27, 44, 77, 142].map { $0 * MB })
 }
 
-@Test func aPlaceThatMakesItDisappearIsTriedAgainLast() {
+@Test func aPlaceThatMakesItDisappearIsTriedAgainOnlyWhenAsked() {
     let d = PretendDevice(size: Int(32 * MB))
     d.fatal = [(12 * MB + 200 * KB)..<(12 * MB + 201 * KB)]
     var map = CopyMap(device: stick, size: d.size)
     let r = copyAll(d, &map)
-    #expect(r.ending == .finished)
-    #expect(r.replugs == 2)                            // once on the way, and once when it was tried again
+    #expect(r.ending == .finished && r.replugs == 1)
+    #expect(map.done.total == 31 * MB && map.vanished == SpanSet(12 * MB..<13 * MB) && map.unreadable.isEmpty)
+    #expect(map.isSettled && !map.isComplete)
+    #expect(d.reads.filter { $0.offset / MB == 12 }.count == 1)
+    d.forgetReads()
+    #expect(Copier.run(from: d, map: &map, tryingAgain: true, write: { _, _ in .ok }) == .gone)
+    d.replug()
+    #expect(Copier.run(from: d, map: &map, tryingAgain: true, write: { _, _ in .ok }) == .finished)
     // Everything before the fatal piece was saved, and what comes after it in that MiB is given up:
     // every further try would cost another replug.
     #expect(map.done.contains((12 * MB)..<(12 * MB + 192 * KB)))
     #expect(map.unreadable.spans == [Span(offset: 12 * MB + 192 * KB, length: MB - 192 * KB)])
-    let firstFatal = d.reads.firstIndex { $0.offset == 12 * MB }!
-    #expect(d.reads[(firstFatal + 1)...].contains { $0.offset == 31 * MB })
-    #expect(d.reads.last!.offset / MB == 12)
+    #expect(d.reads.allSatisfy { $0.offset / MB == 12 } && map.isComplete)
 }
 
 @Test func resumeReadsNothingTwice() {

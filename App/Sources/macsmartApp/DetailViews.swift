@@ -398,6 +398,10 @@ struct NoDrivesView: View {
         Headline(condition: .unread, symbol: "cable.connector", title: "Plug in a drive",
                  text: "Connect a SATA drive with a USB adapter, dock or enclosure. It shows up here by itself. So do flash drives and memory cards.")
         DriveDrawing { BlankSpace() }.frame(width: 340)
+        Section(title: "Have an image of a card or drive?") {
+            Paragraph("macsmart can look for files in it, without the device. Drop it on this window, or choose it here.")
+            Button("Open Disk Image…") { model.chooseCopy() }.controlSize(.large).padding(.top, 4)
+        }
         Section(title: "Already have a saved report?") {
             Paragraph("Open a folder made with “macsmart read --dump” to see it here. No drive needed.")
             Button("Open Saved Report…") { model.chooseFolder() }.controlSize(.large).padding(.top, 4)
