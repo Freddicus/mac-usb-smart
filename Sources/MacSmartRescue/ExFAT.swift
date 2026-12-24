@@ -1,0 +1,104 @@
+// exFAT, which bigger cards and sticks have.
+
+import Foundation
+
+enum ExFAT {
+    struct Layout: Equatable {
+        var table: UInt64, tableLength: UInt64
+        var start: UInt64, clusterSize: UInt64
+        var last, root: UInt32
+
+        init?(_ b: [UInt8], offset: UInt64, size: UInt64) {
+            guard b.count >= 512, b.matches(3, "EXFAT   "), b[510] == 0x55, b[511] == 0xAA else { return nil }
+            let sectorShift = UInt64(b[108]), clusterShift = UInt64(b[109])
+            guard (9...12).contains(sectorShift), sectorShift + clusterShift <= 25 else { return nil }
+            table = offset + UInt64(b.le32(80)) << sectorShift
+            tableLength = UInt64(b.le32(84)) << sectorShift
+            start = offset + UInt64(b.le32(88)) << sectorShift
+            clusterSize = 1 << (sectorShift + clusterShift)
+            let count = b.le32(92)
+            root = b.le32(96)
+            guard count > 0, count < 0xFFFF_FFF0, start < size, UInt64(count) * 4 <= tableLength + 8, root >= 2, root <= count + 1 else { return nil }
+            last = count + 1
+        }
+    }
+
+    static func files(_ source: ByteSource, _ volume: Span) -> [FoundFile] {
+        let boot = source.window(offset: volume.offset, length: 512).bytes, backup = source.window(offset: volume.offset + 12 * 512, length: 512).bytes
+        guard let l = Layout(boot, offset: volume.offset, size: source.size) ?? Layout(backup, offset: volume.offset, size: source.size) else { return [] }
+        let clusters = Clusters(source: source, start: l.start, size: l.clusterSize, last: l.last)
+        // Most files are in one piece and don't use the table, so it is only read where it's needed.
+        var pages: [UInt64: [UInt8]] = [:]
+        func next(_ c: UInt32) -> UInt32 {
+            let at = UInt64(c) * 4, page = at >> 16
+            if pages[page] == nil {
+                if pages.count > 1024 { pages = [:] }
+                pages[page] = source.window(offset: l.table + page << 16, length: 1 << 16).bytes
+            }
+            return pages[page]!.le32(Int(at & 0xFFFF))
+        }
+        func chain(_ first: UInt32, most: Int) -> [UInt32]? {
+            guard clusters.exists(first) else { return nil }
+            var out = [first], c = first
+            while out.count < most {
+                c = next(c)
+                if c == 0xFFFF_FFFF { break }
+                guard clusters.exists(c), out.count <= Int(l.last) else { return nil }
+                out.append(c)
+            }
+            return out
+        }
+
+        var out: [FoundFile] = [], seen = Set<UInt32>()
+        func contents(_ first: UInt32, length: UInt64?, inOnePiece: Bool) -> [UInt8] {
+            let most = Int(min((length ?? 32 << 20) / l.clusterSize + 1, 65536))
+            let list = inOnePiece ? (0..<UInt32(max(1, most - 1))).map { first &+ $0 }.filter(clusters.exists) : chain(first, most: most) ?? [first]
+            var b: [UInt8] = []
+            for c in list where b.count < 32 << 20 { b += source.window(offset: clusters.offset(c), length: Int(l.clusterSize)).bytes }
+            return b
+        }
+        func walk(_ b: [UInt8], _ path: [String], deleted: Bool) {
+            guard path.count < Clusters.deepest else { return }
+            var i = 0
+            while i + 32 <= b.count, out.count < Clusters.mostFiles {
+                let kind = b[i]
+                if kind == 0 { break }
+                guard kind & 0x7F == 0x05 else { i += 32; continue }
+                // One line about the file, one about its place, and up to 17 with its name.
+                let more = Int(b[i + 1]), live = kind & 0x80
+                guard (2...18).contains(more), i + 32 * (more + 1) <= b.count, b[i + 32] == 0x40 | live else { i += 32; continue }
+                let s = i + 32, gone = deleted || live == 0
+                var name: [UInt16] = []
+                for k in 2...more where b[i + k * 32] == 0x41 | live { for j in 0..<15 { name.append(UInt16(b.le16(i + k * 32 + 2 + j * 2))) } }
+                let isFolder = b.le16(i + 4) & 0x10 != 0, first = b.le32(s + 20), size = b.le64(s + 24)
+                let inOnePiece = b[s + 1] & 2 != 0, stamp = b.le32(i + 12)
+                i += 32 * (more + 1)
+                name = Array(name.prefix(Int(b[s + 3])))
+                guard !name.isEmpty, !name.contains(0) else { continue }
+                let text = String(decoding: name, as: UTF16.self)
+                if isFolder {
+                    guard clusters.exists(first), size < 256 << 20, seen.count < Clusters.mostFolders, seen.insert(first).inserted else { continue }
+                    walk(contents(first, length: size, inOnePiece: inOnePiece || gone), path + [text], deleted: gone)
+                    continue
+                }
+                var f = FoundFile(folder: path, name: text, size: size, modified: Clusters.date(Int(stamp >> 16), Int(stamp & 0xFFFF)), deleted: gone, extents: [], guessed: false, cut: false)
+                if size > 0 {
+                    guard size <= source.size else { f.cut = true; out.append(f); continue }
+                    let needed = Int((size + l.clusterSize - 1) / l.clusterSize)
+                    if !inOnePiece, let c = chain(first, most: needed), c.count == needed {
+                        (f.extents, f.cut) = clusters.extents(c, length: size)
+                        // A deleted file's chain is only what is left of it.
+                        f.guessed = gone
+                    } else {
+                        (f.extents, f.cut) = clusters.run(first, length: size)
+                        f.guessed = !inOnePiece || gone
+                    }
+                }
+                out.append(f)
+            }
+        }
+        seen.insert(l.root)
+        walk(contents(l.root, length: nil, inOnePiece: false), [], deleted: false)
+        return out
+    }
+}
