@@ -1,6 +1,6 @@
 # Rescue: get files off a card or drive that won't mount
 
-Design for macsmart 1.6. Status: waiting for approval. Nothing is built yet.
+Design for macsmart 1.6. Status: approved on 2026-12-23 and built. Not yet tried on a real device.
 
 Lines marked *(my call)* were settled by Claude while writing. Everything else was agreed in conversation.
 
@@ -47,7 +47,7 @@ Two real cases started this, and they need different things:
 
 ### 1. The device
 
-A device in the list with no mounted volume gets a **Rescue Files…** button, and the line "macOS can't open this card. Its files may still be there."
+A device in the list with no mounted volume gets a **Rescue Files…** button, and the line "macOS hasn't opened this memory card. If macOS can't read it, its files may still be there." *(changed while building: the app only knows that nothing is mounted, not why)*
 
 It is not offered for:
 
@@ -88,6 +88,7 @@ If the device disappears: "The stick stopped responding. Unplug it, wait ten sec
 - Each item: preview, name or a made-up one, date if known, size, and a state (below).
 - Deleted files are included and labelled **Deleted**. Filters: Deleted, Damaged.
 - **Save Selected…** and **Save All…**, with the size and the free space.
+- Saving is possible once the search has ended or was stopped. *(changed while building: until then, a file can still turn out to be a copy of another)*
 - Damaged items can be saved too. They go in a folder named `Damaged`.
 - Items appear as they are found, so the first photos show before the search ends.
 - If anything is still unread or unsearched, a line at the top says so.
@@ -114,10 +115,13 @@ macsmart rescue card.img                                    # list what is on a 
 macsmart rescue card.img --to ~/Rescued [--json]
 ```
 
-- Running the same `--copy` again continues an unfinished copy.
+- Running the same `--copy` again continues an unfinished copy. After a disconnect the command ends and says so, instead of waiting. *(changed while building: a replugged device can have another number, and only the user can name it)*
+- `--low-resolution` includes the small copies that cameras keep of each recording.
+- Recordings that the camera's index lists but whose place is empty, or that stop early, are reported and count as damaged.
 - Without `--copy` or `--to`, it lists what it finds.
 - Existing files are never replaced; a number is added to the name.
-- Exit codes *(my call, in line with the existing ones)*: 0 everything found was saved and nothing was unreadable; 4 something is damaged or unreadable; 5 not finished; 2 wrong use; 77 denied by macOS; 130 stopped.
+- A copy or a folder on the device itself is refused. *(from the code review)*
+- Exit codes *(my call, in line with the existing ones)*: 0 everything found was saved and nothing was unreadable; 4 something is damaged or unreadable; 5 not finished; 1 a file could not be written; 2 wrong use; 77 denied by macOS; 130 stopped.
 
 ## Approaches
 

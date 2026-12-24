@@ -2,7 +2,7 @@
 
 Read SMART health data from a SATA drive in a USB adapter on macOS. `smartctl` can't do this on a Mac, because Apple's USB storage drivers don't pass ATA commands through.
 
-Flash drives and memory cards have no health data. For those, macsmart can [read all of it once](#flash-drives-and-memory-cards) and report what can't be read.
+Flash drives and memory cards have no health data. For those, macsmart can [read all of it once](#flash-drives-and-memory-cards) and report what can't be read. And if macOS can't open a card or drive at all, macsmart can [get its files off](#rescue-files-from-a-card-that-wont-open).
 
 There is an app and a command, and they give the same verdict:
 
@@ -59,6 +59,7 @@ sudo macsmart read --dump ~/m4   # also save the raw pages
 macsmart show ~/m4               # report from saved pages, no root
 sudo macsmart selftest           # have the drive test itself (--extended for the full test)
 sudo macsmart check disk4        # read a whole flash drive, card or drive once
+sudo macsmart rescue disk4 --copy card.img --to ~/Rescued   # get files off one that macOS can't open
 ```
 
 **What happens to your volumes:** `read` and `selftest` unmount the drive's volumes first, the same polite unmount Finder's Eject does. While the tool runs, the drive is gone from macOS. Afterwards, the tool waits for the volumes to come back and mounts any that macOS didn't. Use `--no-unmount` to refuse instead. Ctrl-C, or closing the terminal, at any point still puts the volumes back.
@@ -82,7 +83,7 @@ sudo macsmart check disk4        # read a whole flash drive, card or drive once
 
 **Docks with several drives:** only the first drive an adapter offers is read. The report says so when there are others.
 
-**Exit codes:** 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage, 77 when macOS's privacy settings deny access to the drive. After `check`: 0 when all of it could be read, 4 when some of it couldn't, 5 when it didn't finish, 130 when you stopped it.
+**Exit codes:** 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage, 77 when macOS's privacy settings deny access to the drive. After `check`: 0 when all of it could be read, 4 when some of it couldn't, 5 when it didn't finish, 130 when you stopped it. After `rescue`: 0 when all that was found is fine, 4 when something is damaged or unreadable, 5 when it didn't finish, 1 when a file couldn't be written, 130 when you stopped it.
 
 ### Flash drives and memory cards
 
@@ -104,21 +105,41 @@ Read:               64.2 GB in 6 min 52 s, 156 MB/s on average
 - **A card in the Mac's own SD slot** also shows its maker, age, speed class and lock switch in `list`. A USB card reader doesn't pass those on.
 - **How it tells them apart:** a device that says its medium is removable is a flash drive, or a card if the device is a reader. If macsmart gets it wrong, `--anyway` still reads the health data.
 
+### Rescue files from a card that won't open
+
+macOS says that a card or flash drive isn't readable and offers to initialize it, which would erase it. Choose Ignore: the files are often still there. `rescue`, or **Rescue Files…** in the app, looks for them:
+
+```sh
+sudo macsmart rescue disk4 --copy card.img --to ~/Rescued   # copy it first, then save what is found
+sudo macsmart rescue disk4 --to ~/Rescued                   # without a copy
+macsmart rescue card.img                                    # list what is on a copy; no root
+```
+
+- **It writes nothing to the card or drive.** A small process running as root answers one question, "what is at this place?". Everything that makes sense of the answers runs as you, so a scrambled or hostile card is never interpreted as root, and the files belong to you. `--copy` and `--to` must be on another disk, and macsmart checks that.
+- **Copy it first if you have the room.** A copy reads each place once, leaves places that can't be read for last, and can be gone on with after the device disappears or you stop: run the same command again. Without a copy, you see files sooner, but a failing device may stop working halfway.
+- **What it finds:** files in FAT and exFAT, also when their table of contents is gone, deleted files whose place is still intact, and recordings from security cameras that use a format of their own (one kind, so far). It then looks for photos, videos, documents and archives by their content. Without a copy, that last step needs `--by-content`, because it reads the whole device.
+- **It says what is whole.** Only a file that was read in full and is in order from its start to its end is called complete. The others are damaged, incomplete, or not checked when macsmart has no test for that kind of file. Damaged and incomplete ones are saved in a folder of their own.
+- **What it can't do:** open encrypted volumes, or put together a file that was stored in pieces when the table of contents is gone. It doesn't repair the card.
+- **Afterwards, don't trust the device.** If it dropped out or had places that couldn't be read, stop using it.
+
 ## The Mac app
 
-The app lists every drive in a USB adapter, every flash drive and every memory card, says what its readings mean in plain words, and has buttons for the read, the self-tests and the read check. It has its own copy of the command inside.
+The app lists every drive in a USB adapter, every flash drive and every memory card, says what its readings mean in plain words, and has buttons for the read, the self-tests, the read check and the rescue. It has its own copy of the command inside.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/testing-dark.png"><img src="App/Screenshots/testing-light.png" alt="A drive testing itself: the steps, 40% done, and a Stop Test button" width="49%"></picture>
 <picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/failing-dark.png"><img src="App/Screenshots/failing-light.png" alt="A failing drive: Copy your data off this drive now, with a button that opens it in Finder" width="49%"></picture>
 <picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/stick-dark.png"><img src="App/Screenshots/stick-light.png" alt="A flash drive: it doesn't report its health, but macsmart can check that all of it can be read" width="49%"></picture>
 <picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/checking-dark.png"><img src="App/Screenshots/checking-light.png" alt="A flash drive being checked: 38% read, and no unreadable areas so far" width="49%"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/offer-dark.png"><img src="App/Screenshots/offer-light.png" alt="A memory card that macOS hasn't opened, with a Rescue Files button" width="49%"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/gallery-dark.png"><img src="App/Screenshots/gallery-light.png" alt="A rescue: pictures of the photos that were found, and whether each one is complete, damaged or deleted" width="49%"></picture>
 
 - **It needs your permission twice, the first time.** Reading a drive needs root, so the app comes with a small helper, and macOS asks you to turn it on in System Settings, under Login Items & Extensions. macOS then asks whether macsmart may use files on a removable volume, because that is what it takes a drive in a USB adapter for.
-- **The helper has no drive code of its own.** It runs the same `macsmart` command that ships in the app, for exactly four things: a read, a short self-test, an extended one, and a read check. It only listens to this app, which macOS checks by its signature, and it quits when it has nothing to do.
+- **The helper has no drive code of its own.** It runs the same `macsmart` command that ships in the app, for exactly five things: a read, a short self-test, an extended one, a read check, and handing out a device's bytes for a rescue. What those bytes mean is worked out in the app, not as root. It only listens to this app, which macOS checks by its signature, and it quits when it has nothing to do.
 - **It keeps your reports,** in `~/Library/Application Support/macsmart/Reports` unless you choose another folder in Settings, so it knows a drive again when you plug it back in, in any adapter. (A drive without partitions or a mounted volume has to be read again first.) Each one is a folder that `macsmart show` can read too. macsmart doesn't send them anywhere. Settings (Command-comma) can also clear them, which moves them to the Trash.
 - **Attribute names** come from smartmontools here too, if you have it: `brew install smartmontools`. In Settings you can choose another `drivedb.h`, or generic names only.
 - **Drives with a mounted volume** can be opened in Finder from the toolbar, the Drive menu, or by right-clicking them in the sidebar.
-- **It tells you when a check or self-test is over,** with a notification, if you're in another app by then. macOS asks for your permission the first time. Settings can turn it off.
+- **A rescue shows what it found** as pictures or as a list, with a preview when you double-click one, and you choose what to save. It keeps its copy until you throw it away: when you close the rescue it asks, and Settings lists the copies. **File > Rescue Files from a Copy…** opens a copy, or any other image of a disk.
+- **It tells you when a check, self-test or rescue is over,** with a notification, if you're in another app by then. macOS asks for your permission the first time. Settings can turn it off.
 - **The command has no settings.** Under `sudo` it would find root's instead of yours. Its flags do the same: `--drivedb`, `--no-drivedb` and `--dump`.
 - **To remove it,** use `brew uninstall --cask macsmart-app`, which also turns the helper off. Without Homebrew, turn the helper off in Settings, or run `/Applications/macsmart.app/Contents/MacOS/macsmartApp --remove-helper` before you throw the app away.
 
@@ -283,6 +304,8 @@ flowchart TB
         main["main.swift<br/>CLI: list, read, show"]
         selft["SelfTestCommand.swift<br/>selftest: start, follow, stop"]
         chk["CheckCommand.swift<br/>check: read it all through macOS"]
+        resc["RescueCommand.swift<br/>rescue: get files off a device or a copy"]
+        srv["ServeCommand.swift<br/>serve: a device's bytes, as root"]
         vol["Volumes.swift<br/>unmount / remount<br/>(Disk Arbitration)"]
         cap["CapturedAdapter.swift<br/>capture, interface, release"]
         botT["BOTTransport.swift"]
@@ -291,6 +314,12 @@ flowchart TB
     subgraph devices["MacSmartDevices (IOKit lookups, no root)"]
         reg["Registry.swift<br/>find adapters, disks, safety"]
         dbl["DriveDBLoader.swift<br/>find and load drivedb.h"]
+    end
+    subgraph rescue["MacSmartRescue (pure Swift, unit tested)"]
+        src["ByteSource.swift, Serve.swift<br/>bytes, from anywhere"]
+        cpy["Copier.swift, DeviceCopy.swift<br/>copying in the gentlest order"]
+        fnd["FAT, ExFAT, Camera, FileCheck<br/>find files, and see if they are whole"]
+        sav["Rescue.swift, Saver.swift<br/>the search, and saving"]
     end
     subgraph core["MacSmartCore (pure Swift, unit tested)"]
         cmds["Commands.swift<br/>CDBs + ReadOnlyPolicy"]
@@ -315,6 +344,9 @@ flowchart TB
     vol --> vres
     main --> selft --> stest
     main --> chk --> rchk
+    main --> resc -->|"starts, then gives up root"| srv --> src
+    resc --> cpy --> src
+    resc --> sav --> fnd --> src
     reg --> kind
     rep --> stest
     rep --> pars & names
@@ -332,6 +364,8 @@ flowchart LR
     helper --> app
     app --- ac["AppCore<br/>wording, saved reports, requests;<br/>unit tested"]
     helper --- ac
+    app --- mr["MacSmartRescue<br/>finds the files, as the user"]
+    mr -->|"asks for bytes, over a socket"| cli
 ```
 
 ## Hardware results
@@ -372,6 +406,7 @@ macsmart needs only `sudo` and nothing installed. The price is that the drive is
 ## Known gaps
 
 - Flash drives and memory cards: no health data, and no test for fake capacity (see [above](#flash-drives-and-memory-cards)).
+- Rescue: FAT, exFAT and one camera format. NTFS, APFS, HFS+ and ext4 are only named, and searched by content. No encrypted volumes.
 - Self-tests: only the short and extended ones, and the volumes stay unmounted while they run.
 - Standard SAT only. Bridges that need vendor commands, or only support ATA PASS-THROUGH (12), report that IDENTIFY failed.
 - No UAS task-management recovery. A timeout ends the session.
