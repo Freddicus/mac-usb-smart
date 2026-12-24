@@ -59,6 +59,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **The helper updates by build number.** `CFBundleVersion` differs in every build, and the app registers the helper again when the running one has another number.
 - **For a rescue,** the app makes a socket pair and passes one end to the helper as a `FileHandle`; the helper gives it to `macsmart serve` as standard input and output. `serve` ignores SIGINT, so such a job is stopped with SIGTERM.
 - **The demo's rescue screens** (`offer`, `choice`, `copying`, `gone`, `keeps`, `gallery`, `list`, `saved`, `direct`) need a card image in `MACSMART_IMAGE`. `swift Scripts/demo-card.swift .build/demo-card.img` draws one.
+- **Any number of rescues can be open, but only one reads a device** (`AppModel.reading`), because the helper does one job at a time. A rescue asks `mayRead` before it connects, touches no line but its own, and never opens a copy that another one has open (`isOpen`).
 - **Rescue copies** are listed in `Preferences.copies`. Only an image with our map beside it may be thrown away, and only into the Trash.
 - **Name overlay modules yourself** (`import _QuickLook_SwiftUI`). SwiftPM 6.1 doesn't find them.
 - **Progress comes from the command's messages on stderr** (`JobProgress`). When you reword one in `Sources/macsmart`, update `JobProgress` and its test.

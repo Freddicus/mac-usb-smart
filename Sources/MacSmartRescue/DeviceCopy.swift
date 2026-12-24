@@ -58,6 +58,9 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
     /// An earlier copy, or any disk image. Without a map of ours, all of it counts as read.
     /// `asIs`: any file, whatever it looks like. Otherwise it has to be a raw image.
     public static func open(_ url: URL, live: ByteSource? = nil, limit: UInt64 = .max, asIs: Bool = false) throws -> DeviceCopy {
+        if !asIs, url.pathExtension == "macsmart" {
+            throw Problem(description: "\(url.lastPathComponent) only says which parts of a copy are good. Open \(url.deletingPathExtension().lastPathComponent) instead")
+        }
         var mapFile: Data?
         do { mapFile = try Data(contentsOf: mapURL(for: url)) } catch let e as CocoaError where e.code == .fileReadNoSuchFile {} catch {
             throw Problem(description: "could not read \(mapURL(for: url).lastPathComponent), which says which parts of the copy are good: \(error.localizedDescription)")

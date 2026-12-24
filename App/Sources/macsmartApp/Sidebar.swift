@@ -6,8 +6,14 @@ struct Sidebar: View {
 
     var body: some View {
         List(selection: $model.selection) {
-            if let rescue = model.rescue {
-                SwiftUI.Section("Rescue") { RescueRow(rescue: rescue, selected: model.selection == .rescue).tag(AppModel.Selection.rescue) }
+            if !model.rescues.isEmpty {
+                SwiftUI.Section(model.rescues.count == 1 ? "Rescue" : "Rescues") {
+                    ForEach(model.rescues) { r in
+                        // Two copies of the same stick have the same name.
+                        let isTwin = model.rescues.contains { $0 !== r && $0.name == r.name }
+                        RescueRow(rescue: r, showsFile: isTwin, selected: model.selection == .rescue(r.id)).tag(AppModel.Selection.rescue(r.id))
+                    }
+                }
             }
             ForEach(model.groups) { group in
                 SwiftUI.Section(group.title) {

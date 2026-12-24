@@ -7,7 +7,7 @@ import MacSmartCore
 import MacSmartDevices
 import MacSmartRescue
 
-@MainActor final class RescueModel: ObservableObject {
+@MainActor final class RescueModel: ObservableObject, Identifiable {
     enum Phase: Equatable {
         case choosing
         /// Waiting for the helper, or for the user's answer to macOS's question.
@@ -39,6 +39,7 @@ import MacSmartRescue
         var isCertain: Bool
     }
 
+    let id = UUID()
     let name: String
     let kind: DeviceKind
     /// What it reads from now, or read from. nil for a copy that was opened without its device.
@@ -93,6 +94,10 @@ import MacSmartRescue
     var tell: ((String, String) -> Void)?
     /// It holds the helper, so nothing else can be read.
     var onLink: ((Bool) -> Void)?
+    /// Whether the helper is free, or works for this rescue.
+    var mayRead: () -> Bool = { true }
+    /// Whether a rescue has this copy open.
+    var isOpen: (URL) -> Bool = { _ in false }
 
     private let work = DispatchQueue(label: "macsmart.rescue", qos: .userInitiated)
     private var link: DeviceLink? { didSet { onLink?(link != nil || phase == .connecting) } }
@@ -168,7 +173,7 @@ import MacSmartRescue
     /// Copies of this very device, or of one just like it.
     var earlier: [RescueCopy] {
         guard let drive else { return [] }
-        return copies.all().filter { $0.map.compare(RescueModel.identity(drive), size: drive.capacity) != .different }
+        return copies.all().filter { $0.map.compare(RescueModel.identity(drive), size: drive.capacity) != .different && !isOpen($0.url) }
     }
 
     static func identity(_ d: DriveInfo) -> CopyMap.Device { CopyMap.Device(name: d.name, kind: d.kind.rawValue, key: d.serial) }
@@ -209,8 +214,15 @@ import MacSmartRescue
 
     func start() { if wantsCopy { startCopy() } else { startDirectly() } }
 
+    /// Says why, if it can't be read now.
+    private func helperIsFree() -> Bool {
+        if mayRead() { return true }
+        trouble = .init(title: "macsmart is reading something else", text: "It reads one device at a time. Wait until the other one is done, or close its rescue if it is being read directly.")
+        return false
+    }
+
     private func startCopy() {
-        guard let drive, phase == .choosing else { return }
+        guard let drive, phase == .choosing, helperIsFree() else { return }
         begin()
         Task {
             guard let link = await connect(drive) else { return give(back: .choosing) }
@@ -233,7 +245,7 @@ import MacSmartRescue
     /// Goes on with a copy, from this rescue or an earlier one.
     func goOn(with drive: DriveInfo, copy earlier: RescueCopy? = nil) {
         let before = phase
-        guard !isBusy, link == nil || isDirect else { return }
+        guard !isBusy, link == nil || isDirect, earlier.map({ !isOpen($0.url) }) ?? true, helperIsFree() else { return }
         // Read directly, the same files stay on screen, and so does what is left to save.
         let unfinished = isDirect ? saved : nil
         begin()
@@ -245,7 +257,11 @@ import MacSmartRescue
             if isDirect { return await reconnect(link) }
             await endSearch()
             if let earlier {
-                do { source = try DeviceCopy.open(earlier.url) } catch {
+                do {
+                    // It may have been opened since the click.
+                    guard !isOpen(earlier.url) else { throw AlreadyOpen() }
+                    source = try DeviceCopy.open(earlier.url)
+                } catch {
                     hangUp()
                     trouble = .init(title: "That copy can’t be used", text: ReportText.sentence(error.localizedDescription))
                     return give(back: before)
@@ -260,14 +276,14 @@ import MacSmartRescue
 
     /// The places that were left out, because the device dropped out there.
     func tryAgain(with drive: DriveInfo) {
-        guard !isBusy, link == nil, !isDirect else { return }
+        guard !isBusy, link == nil, !isDirect, helperIsFree() else { return }
         tryingAgain = true
         goOn(with: drive)
     }
 
     /// An earlier copy with nothing left to read, or nothing that is easy to read.
     func use(_ earlier: RescueCopy) {
-        guard phase == .choosing else { return }
+        guard phase == .choosing, !isOpen(earlier.url) else { return }
         do { source = try DeviceCopy.open(earlier.url) } catch {
             return trouble = .init(title: "That copy can’t be used", text: ReportText.sentence(error.localizedDescription))
         }
@@ -275,6 +291,8 @@ import MacSmartRescue
         isOurCopy = true
         showFiles()
     }
+
+    private struct AlreadyOpen: LocalizedError { var errorDescription: String? { "another rescue has it open" } }
 
     private func begin() {
         phase = .connecting
@@ -294,6 +312,9 @@ import MacSmartRescue
         onLink?(link != nil)
     }
 
+    /// Only then may it call off a connection: it could be another rescue's.
+    private var isLinking = false
+
     private func connect(_ drive: DriveInfo) async -> DeviceLink? {
         do { try await reader.install() } catch {
             trouble = .init(title: "macsmart couldn’t set up its helper", text: error.localizedDescription)
@@ -302,7 +323,10 @@ import MacSmartRescue
         guard !isClosed, !stopping else { return nil }
         guard reader.state == .ready else { blocked = .approval; return nil }
         guard let number = UInt16(drive.disk.dropFirst(4)) else { return nil }
-        switch await reader.link(disk: number) {
+        isLinking = true
+        let answer = await reader.link(disk: number)
+        isLinking = false
+        switch answer {
         case .open(let l):
             // The number may have gone to another disk since the click.
             let now = look().first { $0.disk == drive.disk }
@@ -389,7 +413,7 @@ import MacSmartRescue
     }
 
     private func startDirectly() {
-        guard let drive, phase == .choosing else { return }
+        guard let drive, phase == .choosing, helperIsFree() else { return }
         begin()
         Task {
             guard let link = await connect(drive) else { return give(back: .choosing) }
@@ -499,7 +523,7 @@ import MacSmartRescue
         guard phase == .paused(.gone) || isLost else { return }
         if candidate == nil { wasAway = true }
         // By itself only after it was plugged in again: a device that hasn't left would just fail once more.
-        if mayGoOn, wasAway, let c = candidate, c.isCertain, saving == nil {
+        if mayGoOn, wasAway, let c = candidate, c.isCertain, saving == nil, mayRead() {
             wasAway = false
             goOn(with: c.drive)
         }
@@ -628,7 +652,7 @@ import MacSmartRescue
         switch phase {
         case .connecting:
             stopping = true
-            reader.stopLinking()
+            if isLinking { reader.stopLinking() }
         case .copying:
             stopping = true
             flag.set()
@@ -651,7 +675,7 @@ import MacSmartRescue
         isClosed = true
         flag.set()
         searchFlag.set()
-        reader.stopLinking()
+        if isLinking { reader.stopLinking() }
         hangUp()
         await previews?.close()
         let source = source

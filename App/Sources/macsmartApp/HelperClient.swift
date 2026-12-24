@@ -114,7 +114,10 @@ enum LinkReply {
 
     /// The app's end of a line to `macsmart serve`, which hands out the disk's bytes.
     func link(disk: UInt16) async -> LinkReply {
-        await lastLinkToEnd()
+        stoppedLine = false
+        // However long that takes: a read from a failing device can hang for minutes, and the helper refuses until it ends.
+        while linksOpen > 0, !stoppedLine { try? await Task.sleep(nanoseconds: 100_000_000) }
+        guard !stoppedLine else { return .stopped }
         var ends: [Int32] = [0, 0]
         guard let message = try? HelperRequest(serveDisk: disk).encoded(), socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0 else {
             return .failed("macsmart couldn’t open a line to its helper.")
@@ -124,7 +127,6 @@ enum LinkReply {
         // For `stop`, while there is only somebody waiting at the other one.
         let handle = dup(mine)
         waitingLine = handle
-        stoppedLine = false
         defer { waitingLine = nil; close(handle) }
         let c = connect(listener: nil)
         linksOpen += 1
@@ -160,9 +162,8 @@ enum LinkReply {
     }
 
     func stopLinking() {
-        guard let line = waitingLine else { return }
         stoppedLine = true
-        shutdown(line, SHUT_RDWR)
+        if let line = waitingLine { shutdown(line, SHUT_RDWR) }
     }
 
     func stop() {

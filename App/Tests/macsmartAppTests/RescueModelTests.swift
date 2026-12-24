@@ -20,7 +20,8 @@ private final class Card: ByteSource, @unchecked Sendable {
     func replug() { lock.withLock { gone = false } }
     var count: Int { lock.withLock { reads.count } }
     func read(_ offset: UInt64, _ length: Int) -> Reading {
-        if lock.withLock({ slow }) { Thread.sleep(forTimeInterval: 0.02) }
+        // Two seconds for all of it: time enough to stop it, even on a busy Mac.
+        for _ in 0..<25 where lock.withLock({ slow }) { Thread.sleep(forTimeInterval: 0.01) }
         return lock.withLock {
             let r = offset..<offset + UInt64(length)
             reads.append(r)
@@ -86,6 +87,9 @@ private final class Card: ByteSource, @unchecked Sendable {
     var requests: [UInt16] = []
     var present = true, serial: UInt32? = 77, mounted = false, number = 5
     var changed: (@MainActor () -> Void)?
+    /// A stick beside the card, as disk 60.
+    var stick: Card?
+    var linkStops = 0
     let folder: URL
     let defaults: MemoryDefaults
     var model: AppModel!
@@ -102,12 +106,12 @@ private final class Card: ByteSource, @unchecked Sendable {
     deinit { try? FileManager.default.removeItem(at: folder) }
 
     func groups() -> [DriveGroup] {
-        guard present else { return [] }
+        let b = stick.map { AdapterInfo(product: "Stick", vendorID: 1, productID: 2, serial: "STICK-4711", locationID: 6, disks: [DiskInfo(bsdName: "disk60", content: "", isWhole: true, isVirtual: false, sizeBytes: $0.size)], kind: .flashDrive) }
         let a = AdapterInfo(product: "SD card slot", vendorID: 0, productID: 0, serial: "", locationID: 0, disks: [
             DiskInfo(bsdName: "disk\(number)", content: "", isWhole: true, isVirtual: false, sizeBytes: card.size),
             DiskInfo(bsdName: "disk\(number)s1", content: "", isWhole: false, isVirtual: false),
         ], kind: .builtInCard, card: CardInfo(makerID: 3, product: "X", type: "SDHC", made: nil, serial: serial, speedClass: nil, speedMode: nil, locked: false))
-        return DriveList.groups(adapters: [a], mounted: mounted ? ["disk\(number)s1": MountedVolume(name: "V", path: "/Volumes/V")] : [:])
+        return DriveList.groups(adapters: (present ? [a] : []) + (b.map { [$0] } ?? []), mounted: mounted ? ["disk\(number)s1": MountedVolume(name: "V", path: "/Volumes/V")] : [:])
     }
     func watch(_ changed: @escaping @MainActor () -> Void) { self.changed = changed }
     func install() async throws {}
@@ -115,14 +119,15 @@ private final class Card: ByteSource, @unchecked Sendable {
     func openApprovalSettings() {}
     func run(_ request: HelperRequest, progress: @escaping @MainActor (String) -> Void) async -> HelperReply { HelperReply(outcome: .stopped) }
     func stop() {}
-    func stopLinking() {}
+    func stopLinking() { linkStops += 1 }
     func link(disk: UInt16) async -> LinkReply {
         requests.append(disk)
         if let reply { return reply }
         links += 1
         open += 1
+        #expect(open == 1, "the helper does one thing at a time")
         let count = Counter { [weak self] in DispatchQueue.main.async { self?.open -= 1 } }
-        return .open(DeviceLink(source: card) { count.once() })
+        return .open(DeviceLink(source: disk == 60 ? stick! : card) { count.once() })
     }
 
     func replug(as n: Int) { present = false; changed?(); card.replug(); number = n; present = true; changed?() }
@@ -130,9 +135,19 @@ private final class Card: ByteSource, @unchecked Sendable {
         for _ in 0..<800 where !what() { try? await Task.sleep(nanoseconds: 10_000_000) }
         #expect(what(), "timed out, line \(line)")
     }
-    var rescue: RescueModel { model.rescue! }
-    func begin(copy: Bool) {
-        model.startRescue(model.drives[0])
+    var rescue: RescueModel { model.rescues.last! }
+    var showsRescue: Bool { model.rescues.last.map { model.selection == .rescue($0.id) } ?? false }
+    var stickDrive: DriveInfo { model.drives.first { $0.disk == "disk60" }! }
+    /// An image of another card, that macsmart didn't make.
+    func image(_ name: String) throws -> URL {
+        let url = folder.appendingPathComponent(name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard case .data(let bytes) = Card.full().read(0, 8 << 20) else { throw CocoaError(.fileReadUnknown) }
+        try Data(bytes).write(to: url)
+        return url
+    }
+    func begin(copy: Bool, _ drive: DriveInfo? = nil) {
+        model.startRescue(drive ?? model.drives.first { $0.disk != "disk60" }!)
         rescue.wantsCopy = copy
         rescue.start()
     }
@@ -175,7 +190,7 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
 @MainActor @Test func aCopyIsMadeAndSearchedAndItsFilesAreSaved() async throws {
     let b = Bench()
     b.begin(copy: true)
-    #expect(b.model.selection == .rescue && b.model.isBusy)
+    #expect(b.showsRescue && b.model.isBusy)
     await b.until { b.rescue.summary != nil }
     #expect(b.requests == [5] && b.rescue.items.count == 8 && b.rescue.items.allSatisfy { $0.state == .complete })
     #expect(b.rescue.summary?.unread == 0 && b.rescue.phase == .gallery)
@@ -192,8 +207,8 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     // The copy stays until the user has no use for it.
     let copy = try #require(b.rescue.copy)
     #expect(b.model.copies.all().map(\.url.path) == [copy.path] && b.model.copies.all()[0].map.isComplete)
-    await b.model.closeRescue()
-    #expect(b.model.rescue == nil && b.model.selection == .drive(b.model.drives[0].id) && FileManager.default.fileExists(atPath: copy.path))
+    await b.model.closeRescue(b.rescue)
+    #expect(b.model.rescues.isEmpty && b.model.selection == .drive(b.model.drives[0].id) && FileManager.default.fileExists(atPath: copy.path))
     var gone: [String] = []
     try b.model.copies.discard(copy) { gone.append($0.lastPathComponent); try FileManager.default.removeItem(at: $0) }
     #expect(gone == [copy.lastPathComponent, copy.lastPathComponent + ".macsmart"] && b.model.copies.all().isEmpty)
@@ -261,7 +276,7 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     await b.until { b.rescue.phase == .copying && b.card.count > 1 }
     b.rescue.stop()
     await b.until { b.rescue.phase == .paused(.stopped) }
-    await b.model.closeRescue()
+    await b.model.closeRescue(b.rescue)
     await b.until { b.open == 0 }
     b.card.set()
     let first = b.card.reads.filter { $0.lowerBound == 0 }.count
@@ -464,7 +479,7 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     await b.until { b.rescue.phase == .paused(.gone) }
     b.replug(as: 9)
     await b.until { b.rescue.phase == .gallery && b.rescue.summary != nil }
-    await b.model.closeRescue()
+    await b.model.closeRescue(b.rescue)
     await b.until { b.open == 0 }
     b.model.startRescue(b.model.drives[0])
     let earlier = try #require(b.rescue.earlier.first), links = b.links
@@ -480,12 +495,12 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     let card = Card.full()
     guard case .data(let bytes) = card.read(0, Int(card.size)) else { return }
     try Data(bytes).write(to: image)
-    #expect(!b.model.take(dropped: []) && !b.model.take(dropped: [image, image]))
+    #expect(!b.model.take(dropped: []))
     #expect(!b.model.take(dropped: [URL(string: "https://example.com/card.img")!]))
-    #expect(b.model.rescue == nil)
+    #expect(b.model.rescues.isEmpty)
     #expect(b.model.take(dropped: [image]))
-    await b.until { b.model.rescue?.summary != nil }
-    #expect(b.rescue.items.count == 8 && b.rescue.copy == image && !b.rescue.isOurCopy && b.model.selection == .rescue)
+    await b.until { b.model.rescues.last?.summary != nil }
+    #expect(b.rescue.items.count == 8 && b.rescue.copy == image && !b.rescue.isOurCopy && b.showsRescue)
 }
 
 @Test func aRetryIsOnlyOfferedWhereItDroppedOut() {
@@ -514,56 +529,8 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     #expect(!b.rescue.tryingAgain)
 }
 
-@MainActor @Test func anOpenRescueIsNotGivenUpForAStrayFile() async throws {
-    let b = Bench(), image = b.folder.appendingPathComponent("other.img"), junk = b.folder.appendingPathComponent("junk.zip")
-    b.begin(copy: false)
-    await b.until { b.rescue.summary != nil }
-    let open = b.rescue
-    guard case .data(let bytes) = Card.full().read(0, 8 << 20) else { return }
-    try FileManager.default.createDirectory(at: b.folder, withIntermediateDirectories: true)
-    try Data(bytes).write(to: image)
-    try Data([0x50, 0x4B, 3, 4] + [UInt8](repeating: 0, count: 600)).write(to: junk)
-    var asked = 0, complaints = 0
-    b.model.complain = { _, _ in complaints += 1 }
-    b.model.confirmReplacing = { _ in asked += 1; return false }
-    // Can't be opened: says so, and that's all.
-    b.model.rescue(from: junk)
-    #expect(complaints == 1 && asked == 0)
-    // Could be opened, but the user would rather keep the other one.
-    b.model.rescue(from: image)
-    #expect(asked == 1)
-    try? await Task.sleep(nanoseconds: 50_000_000)
-    #expect(b.rescue === open && !open.isClosed)
-    b.model.confirmReplacing = { _ in true }
-    b.model.rescue(from: image)
-    await b.until { b.rescue !== open && b.rescue.summary != nil }
-    #expect(open.isClosed && b.rescue.copy == image)
-}
-
-@MainActor @Test func anImagesRescueIsNotTakenForTheCards() async throws {
-    let b = Bench(), image = b.folder.appendingPathComponent("another stick.img")
-    try FileManager.default.createDirectory(at: b.folder, withIntermediateDirectories: true)
-    guard case .data(let bytes) = Card.full().read(0, 8 << 20) else { return }
-    try Data(bytes).write(to: image)
-    b.model.rescue(from: image)
-    await b.until { b.rescue.summary != nil }
-    let open = b.rescue, drive = b.model.drives[0]
-    #expect(b.model.openRescue(of: drive) == nil)
-    // Starting one for the card asks about the other, and doesn't just show it.
-    var asked = 0
-    b.model.confirmReplacing = { _ in asked += 1; return false }
-    b.model.selection = .drive(drive.id)
-    b.model.startRescue(drive)
-    #expect(asked == 1 && b.rescue === open && b.model.selection == .drive(drive.id))
-    b.model.confirmReplacing = { _ in true }
-    b.model.startRescue(drive)
-    await b.until { b.rescue !== open }
-    #expect(open.isClosed && b.rescue.phase == .choosing && b.rescue.drive?.id == drive.id && b.model.selection == .rescue)
-}
-
 @MainActor @Test func theCardsOwnRescueIsShownAgain() async throws {
     let b = Bench()
-    b.model.confirmReplacing = { _ in Issue.record("must not ask"); return false }
     // Directly, it holds the helper all the time.
     b.begin(copy: false)
     await b.until { b.rescue.summary != nil }
@@ -571,7 +538,7 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     #expect(b.model.openRescue(of: drive) === open)
     b.model.selection = .drive(drive.id)
     b.model.startRescue(drive)
-    #expect(b.rescue === open && b.model.selection == .rescue)
+    #expect(b.rescue === open && b.showsRescue)
     // Another card in the same slot isn't this one.
     b.serial = 78
     b.replug(as: 9)
@@ -583,23 +550,177 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     b.begin(copy: true)
     await b.until { b.rescue.summary != nil }
     let copy = b.rescue.copy!
-    await b.model.closeRescue()
+    await b.model.closeRescue(b.rescue)
     b.model.rescue(from: copy)
     await b.until { b.rescue.summary != nil }
     #expect(b.model.openRescue(of: b.model.drives[0]) === b.rescue)
 }
 
-@MainActor @Test func aRescueThatIsWorkingIsNeverReplaced() async throws {
-    let b = Bench()
-    b.card.set(slow: true)
-    b.begin(copy: true)
-    await b.until { b.rescue.phase == .copying }
-    let open = b.rescue
-    b.model.confirmReplacing = { _ in Issue.record("must not ask"); return true }
-    b.serial = 78
-    b.model.refresh()
-    b.model.startRescue(b.model.drives[0])
-    #expect(b.rescue === open && b.model.selection == .rescue)
-    b.card.set()
+@MainActor @Test func severalRescuesCanBeOpen() async throws {
+    let b = Bench(), image = try b.image("another stick.img"), junk = b.folder.appendingPathComponent("junk.zip")
+    try Data([0x50, 0x4B, 3, 4] + [UInt8](repeating: 0, count: 600)).write(to: junk)
+    var complaints = 0
+    b.model.complain = { _, _ in complaints += 1 }
+    b.begin(copy: false)
     await b.until { b.rescue.summary != nil }
+    let card = b.rescue, drive = b.model.drives[0]
+    // A stray file changes nothing.
+    b.model.rescue(from: junk)
+    #expect(complaints == 1 && b.model.rescues.count == 1 && b.model.selection == .rescue(card.id))
+    b.model.rescue(from: image)
+    await b.until { b.rescue !== card && b.rescue.summary != nil }
+    let other = b.rescue
+    #expect(!card.isClosed && card.hasDevice && b.model.reading == card.id && b.showsRescue && b.model.selectedRescue === other)
+    // The image has no notes about where it is from, so it is not the card's.
+    #expect(b.model.openRescue(of: drive) === card)
+    // The same file again, also under another name for it, is the same rescue.
+    let link = b.folder.appendingPathComponent("link.img")
+    try FileManager.default.linkItem(at: image, to: link)
+    b.model.selection = .drive(drive.id)
+    b.model.rescue(from: link)
+    #expect(b.model.rescues.count == 2 && b.model.selection == .rescue(other.id))
+    // Closing one leaves the other, and its line to the helper, alone.
+    await b.model.closeRescue(other)
+    #expect(other.isClosed && b.model.rescues.count == 1 && b.model.rescues[0] === card && card.hasDevice && b.linkStops == 0)
+    #expect(b.model.selection == .rescue(card.id))
+    await b.model.closeRescues()
+    #expect(b.model.rescues.isEmpty && !b.model.isBusy)
+}
+
+@MainActor @Test func severalImagesCanBeDroppedAtOnce() async throws {
+    let b = Bench(), images = try [b.image("a.img"), b.image("b.img")]
+    #expect(b.model.take(dropped: images))
+    await b.until { b.model.rescues.count == 2 && b.model.rescues.allSatisfy { $0.summary != nil } }
+    #expect(b.model.rescues.map { $0.copy?.lastPathComponent } == ["a.img", "b.img"])
+}
+
+@MainActor @Test func onlyOneDeviceIsReadAtATime() async throws {
+    let b = Bench()
+    b.stick = .full()
+    b.model.refresh()
+    b.begin(copy: false)
+    await b.until { b.rescue.summary != nil }
+    let card = b.rescue
+    // The choice is there, but it can't begin.
+    b.begin(copy: true, b.stickDrive)
+    let stick = b.rescue
+    #expect(b.model.rescues.count == 2 && stick.phase == .choosing && stick.trouble != nil && b.requests == [5] && b.model.reading == card.id)
+    // Another choice takes the place of one that wasn't started.
+    b.model.startRescue(b.stickDrive)
+    #expect(b.model.rescues.count == 2 && b.rescue !== stick)
+    await b.model.closeRescue(card)
+    await b.until { b.open == 0 }
+    b.rescue.wantsCopy = true
+    b.rescue.start()
+    await b.until { b.rescue.summary != nil }
+    #expect(b.requests == [5, 60] && b.rescue.items.count == 8)
+}
+
+@MainActor @Test func aRescueThatWaitsForItsCardWaitsForTheHelperToo() async throws {
+    let b = Bench()
+    b.stick = .full()
+    b.model.refresh()
+    b.card.set(fatal: (3 << 20)..<(3 << 20) + 512)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .paused(.gone) }
+    await b.until { b.open == 0 }
+    let card = b.rescue
+    b.stick!.set(slow: true)
+    b.begin(copy: true, b.stickDrive)
+    await b.until { b.rescue.phase == .copying }
+    let stick = b.rescue
+    // It's back, but the stick is being read.
+    b.replug(as: 9)
+    #expect(card.phase == .paused(.gone) && b.requests == [5, 60] && card.trouble == nil)
+    // It goes on by itself as soon as the stick is copied.
+    b.stick!.set()
+    await b.until { card.phase == .gallery && card.summary != nil }
+    #expect(b.requests == [5, 60, 9] && card.items.count == 7 && !stick.isClosed && stick.items.count == 8)
+}
+
+@MainActor @Test func aCopyIsNeverOpenTwice() async throws {
+    let b = Bench()
+    // Without a number, only the user can tell whether it's the same card.
+    b.serial = nil
+    b.model.refresh()
+    b.begin(copy: true)
+    await b.until { b.rescue.summary != nil }
+    let copy = b.rescue.copy!, drive = b.model.drives[0]
+    await b.model.closeRescue(b.rescue)
+    b.model.startRescue(drive)
+    let earlier = try #require(b.rescue.earlier.first)
+    // Not offered any more once it's open.
+    b.model.rescue(from: copy)
+    b.model.startRescue(drive)
+    let choice = b.rescue
+    #expect(b.model.rescues.count == 2 && choice.phase == .choosing && choice.earlier.isEmpty)
+    choice.use(earlier)
+    choice.goOn(with: drive, copy: earlier)
+    #expect(choice.phase == .choosing && b.requests == [5])
+}
+
+@MainActor @Test func aNotificationLeadsToItsOwnRescue() async throws {
+    let b = Bench(), first = try b.image("a.img"), second = try b.image("b.img")
+    b.model.rescue(from: first)
+    let a = b.rescue
+    b.model.rescue(from: second)
+    b.model.show(Subject(drive: nil, rescue: a.id))
+    #expect(b.model.selection == .rescue(a.id))
+    await b.model.closeRescue(a)
+    let now = b.model.selection
+    b.model.show(Subject(drive: nil, rescue: a.id))
+    #expect(b.model.selection == now)
+}
+
+@MainActor @Test func aCopysNotesAreNoImage() async throws {
+    let b = Bench()
+    b.begin(copy: true)
+    await b.until { b.rescue.summary != nil }
+    let copy = b.rescue.copy!, notes = DeviceCopy.mapURL(for: copy)
+    await b.model.closeRescue(b.rescue)
+    // Both selected in Finder, in either order.
+    #expect(b.model.take(dropped: [copy, notes]) && b.model.take(dropped: [notes, copy]))
+    await b.until { b.model.rescues.last?.summary != nil }
+    #expect(b.model.rescues.count == 1 && b.rescue.copy?.path == copy.path && b.rescue.items.count == 8)
+    #expect(throws: DeviceCopy.Problem.self) { try DeviceCopy.open(notes) }
+}
+
+@MainActor @Test func stoppingOneRescueLeavesAnothersConnectionAlone() async throws {
+    let b = Bench()
+    b.card.set(fatal: (3 << 20)..<(3 << 20) + 512)
+    b.begin(copy: false)
+    await b.until { b.rescue.summary != nil }
+    b.rescue.searchEverything()
+    await b.until { b.rescue.isLost && b.rescue.summary != nil }
+    // Turning it into a copy connects to nothing.
+    b.rescue.makeCopy(in: b.folder.appendingPathComponent("Elsewhere"))
+    #expect(b.rescue.phase == .connecting)
+    b.rescue.stop()
+    await b.until { b.rescue.phase != .connecting }
+    #expect(b.linkStops == 0)
+}
+
+@MainActor @Test func quittingStartsNothing() async throws {
+    let b = Bench()
+    b.stick = .full()
+    b.model.refresh()
+    b.card.set(fatal: (3 << 20)..<(3 << 20) + 512)
+    b.begin(copy: true)
+    await b.until { b.rescue.phase == .paused(.gone) }
+    await b.until { b.open == 0 }
+    let waiting = b.rescue
+    b.stick!.set(slow: true)
+    b.begin(copy: true, b.stickDrive)
+    await b.until { b.rescue.phase == .copying }
+    let copying = b.rescue
+    b.replug(as: 9)
+    #expect(waiting.phase == .paused(.gone))
+    // In the order that gives the waiting one its chance.
+    b.model.isQuitting = true
+    await b.model.closeRescue(copying)
+    await b.until { b.open == 0 }
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    #expect(waiting.phase == .paused(.gone) && b.requests == [5, 60])
+    await b.model.closeRescues()
+    #expect(b.model.rescues.isEmpty)
 }

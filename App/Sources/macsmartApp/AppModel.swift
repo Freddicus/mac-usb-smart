@@ -6,7 +6,7 @@ import MacSmartRescue
 import SwiftUI
 
 @MainActor final class AppModel: ObservableObject {
-    enum Selection: Hashable { case drive(UInt64), saved(URL), rescue }
+    enum Selection: Hashable { case drive(UInt64), saved(URL), rescue(UUID) }
 
     struct Job {
         let drive: DriveInfo
@@ -42,12 +42,14 @@ import SwiftUI
     @Published private(set) var troubles: [UInt64: Trouble] = [:]
     @Published private(set) var helper = HelperState.notInstalled
     @Published private(set) var blocked: Blocked?
-    /// Getting files off something that won't mount. One at a time.
-    @Published private(set) var rescue: RescueModel?
-    /// It has a line to its device, and the helper does one thing at a time.
-    @Published private(set) var rescueReads = false
+    /// Getting files off things that won't mount. Any number can be open.
+    @Published private(set) var rescues: [RescueModel] = []
+    /// The rescue that has a line to its device. Only one can: the helper does one thing at a time.
+    @Published private(set) var reading: UUID?
+    /// Then no waiting rescue may go on, just because another one was closed.
+    var isQuitting = false
     /// Nothing else can be read now.
-    var isBusy: Bool { job != nil || rescueReads || removingHelper }
+    var isBusy: Bool { job != nil || reading != nil || removingHelper }
     /// When each device was first seen. macOS needs a moment to mount what has just been plugged in.
     private var seen: [UInt64: Date] = [:]
     var mountTime: TimeInterval = 6
@@ -96,6 +98,11 @@ import SwiftUI
     var selectedDrive: DriveInfo? {
         guard case .drive(let id) = selection else { return nil }
         return job?.drive.id == id ? job?.drive : drives.first { $0.id == id }
+    }
+
+    var selectedRescue: RescueModel? {
+        guard case .rescue(let id) = selection else { return nil }
+        return rescues.first { $0.id == id }
     }
 
     func latest(_ drive: DriveInfo) -> SavedReport? {
@@ -221,10 +228,10 @@ import SwiftUI
         switch selection {
         case .drive(let id) where present.contains(id): break
         case .saved(let url) where (opened + saved).contains(where: { $0.folder == url }): break
-        case .rescue where rescue != nil: break
+        case .rescue where selectedRescue != nil: break
         default: selection = drives.first.map { .drive($0.id) } ?? absent.first.map { .saved($0.folder) }
         }
-        rescue?.devicesChanged()
+        rescues.forEach { $0.devicesChanged() }
     }
 
     // MARK: Reading
@@ -294,7 +301,7 @@ import SwiftUI
     func show(_ subject: Subject) {
         openMainWindow?()
         guard let about = subject.drive else {
-            if rescue != nil { selection = .rescue }
+            if let r = rescues.first(where: { $0.id == subject.rescue }) { selection = .rescue(r.id) }
             return
         }
         func related(_ d: DriveInfo) -> Bool { d.key.flatMap { k in about.key.map { DriveList.sameDevice(k, $0) } } ?? false }
@@ -515,38 +522,22 @@ import SwiftUI
 
     /// The rescue of this very device, if it is open. An image's rescue, or another card's, is none of its business.
     func openRescue(of drive: DriveInfo) -> RescueModel? {
-        rescue.flatMap { $0.phase != .choosing && $0.belongs(to: drive) ? $0 : nil }
+        let its = rescues.filter { $0.phase != .choosing && $0.belongs(to: drive) }
+        return its.first { $0.id == reading } ?? its.first
     }
 
-    /// There is only one at a time, so another one has to be closed first.
     func startRescue(_ drive: DriveInfo) {
-        if openRescue(of: drive) != nil { return selection = .rescue }
+        if let open = openRescue(of: drive) { return selection = .rescue(open.id) }
         guard canRescue(drive), job == nil, !removingHelper else { return }
-        if let rescue, rescue.phase != .choosing {
-            guard !rescue.isBusy else { return selection = .rescue }
-            guard confirmReplacing(rescue) else { return }
-            Task {
-                await closeRescue()
-                self.startRescue(drive)
-            }
-            return
-        }
         show(RescueModel(drive, reader: reader, copies: copies) { [weak self] in self?.devices.groups().flatMap(\.drives) ?? [] })
     }
 
     /// From a copy that macsmart made, or any image of a disk.
-    func rescue(from copy: URL) {
-        if let rescue {
-            guard rescue.copy != copy, !rescue.isBusy else { return selection = .rescue }
-            // Nothing that is open is given up for a file that can't be opened, or without asking.
-            do { try DeviceCopy.open(copy).close() } catch { return complain(copy, error) }
-            guard rescue.phase == .choosing || confirmReplacing(rescue) else { return }
-            Task {
-                await closeRescue()
-                self.rescue(from: copy)
-            }
-            return
-        }
+    func rescue(from file: URL) {
+        // The notes beside a copy mean that copy.
+        let isNotes = file.pathExtension == "macsmart" && FileManager.default.fileExists(atPath: file.deletingPathExtension().path)
+        let copy = isNotes ? file.deletingPathExtension() : file
+        if let open = openRescue(from: copy) { return selection = .rescue(open.id) }
         do {
             show(try RescueModel(copy: copy, reader: reader, copies: copies) { [weak self] in self?.devices.groups().flatMap(\.drives) ?? [] })
         } catch {
@@ -554,16 +545,14 @@ import SwiftUI
         }
     }
 
-    /// Asks before the open rescue makes room for another. The tests answer for the user.
-    lazy var confirmReplacing: (RescueModel) -> Bool = { rescue in
-        let alert = NSAlert()
-        alert.messageText = "Close the rescue of “\(rescue.name)”?"
-        alert.informativeText = rescue.isDirect
-            ? "What was read from the \(rescue.noun) so far is thrown away, and would have to be read again. Files you saved stay."
-            : "The copy and the files you saved stay. You can open the copy again at any time."
-        alert.addButton(withTitle: "Close It")
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+    /// The same file must never be open twice: both could go on filling it.
+    func openRescue(from copy: URL) -> RescueModel? {
+        func file(_ u: URL) -> NSObjectProtocol? { (try? URL(fileURLWithPath: u.path).resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier }
+        let wanted = file(copy)
+        return rescues.first { r in
+            guard let c = r.copy else { return false }
+            return c.path == copy.path || wanted.map { w in file(c).map { w.isEqual($0) } ?? false } ?? false
+        }
     }
 
     /// Why an image can't be opened. The command that helps can be long, so it can be copied.
@@ -579,11 +568,11 @@ import SwiftUI
         }
     }
 
-    /// Files dropped on the window. One image at a time.
+    /// Files dropped on the window.
     func take(dropped urls: [URL]) -> Bool {
-        guard urls.count == 1, let url = urls.first, url.isFileURL else { return false }
+        guard !urls.isEmpty, urls.allSatisfy(\.isFileURL) else { return false }
         // Not while the drop is still going on: this can show an alert.
-        DispatchQueue.main.async { self.rescue(from: url) }
+        DispatchQueue.main.async { urls.forEach { self.rescue(from: $0) } }
         return true
     }
 
@@ -596,28 +585,47 @@ import SwiftUI
 
     private func show(_ new: RescueModel) {
         new.onLink = { [weak self, weak new] on in
-            guard let self, let new, self.rescue === new || self.rescue == nil else { return }
-            if self.rescueReads != on { self.rescueReads = on }
-            if on, self.preferences.announces { self.notifier?.prepare() }
+            guard let self, let new else { return }
+            if on {
+                if self.reading == nil { self.reading = new.id }
+                if self.preferences.announces { self.notifier?.prepare() }
+            } else if self.reading == new.id {
+                self.reading = nil
+                // Another one may have been waiting to go on.
+                Task { self.rescues.forEach { $0.devicesChanged() } }
+            }
         }
-        new.tell = { [weak self] title, body in
+        new.mayRead = { [weak self, weak new] in
+            guard let self, let new else { return false }
+            return !self.isQuitting && self.job == nil && !self.removingHelper && (self.reading == nil || self.reading == new.id)
+        }
+        new.isOpen = { [weak self] in self?.openRescue(from: $0) != nil }
+        new.tell = { [weak self, id = new.id] title, body in
             guard let self, self.preferences.announces else { return }
-            self.notifier?.tell(Notice(title: title, body: body), about: Subject(drive: nil))
+            self.notifier?.tell(Notice(title: title, body: body), about: Subject(drive: nil, rescue: id))
         }
-        rescue = new
-        selection = .rescue
+        // One that wasn't started has nothing to lose.
+        rescues.removeAll { $0.phase == .choosing }
+        rescues.append(new)
+        selection = .rescue(new.id)
+    }
+
+    /// Before the app quits.
+    func closeRescues() async {
+        isQuitting = true
+        for r in rescues { await closeRescue(r) }
     }
 
     /// Stops whatever it is doing. The copy stays, unless the user has no use for it any more.
-    func closeRescue(discardingCopy: Bool = false) async {
-        guard let old = rescue else { return }
+    func closeRescue(_ old: RescueModel, discardingCopy: Bool = false) async {
         await old.close()
-        guard rescue === old else { return }
+        guard rescues.contains(where: { $0 === old }) else { return }
         var problem: Error?
         if discardingCopy { do { try old.discardCopy() } catch { problem = error } }
-        rescue = nil
-        rescueReads = false
-        if selection == .rescue { selection = old.drive.flatMap { d in drives.first { $0.id == d.id } }.map { .drive($0.id) } }
+        rescues.removeAll { $0 === old }
+        if selection == .rescue(old.id) {
+            selection = old.drive.flatMap { d in drives.first { $0.id == d.id } }.map { .drive($0.id) } ?? rescues.last.map { .rescue($0.id) }
+        }
         refresh()
         if let problem {
             let alert = NSAlert()

@@ -35,29 +35,30 @@ struct RescueSection: View {
             Button(own ? "Show the Open Rescue" : "Rescue Files…") { model.startRescue(drive) }
                 .buttonStyle(ActionButton())
                 .disabled(!own && (model.job != nil || model.removingHelper))
-            if !own, let other = model.rescue, other.phase != .choosing { OtherRescueNote(rescue: other) }
             Text("If macOS offers to initialize it, choose Ignore. Initializing erases it.").foregroundStyle(Theme.secondary)
         }
     }
 }
 
-/// On the page of a device, while the rescue of something else is open.
-struct OtherRescueNote: View {
+/// Why another device can't be read now.
+struct OtherReadingNote: View {
     @ObservedObject var rescue: RescueModel
 
     var body: some View {
-        Text(rescue.isBusy ? "macsmart does one rescue at a time, and the one of “\(rescue.name)” is still working."
-             : "macsmart does one rescue at a time, so it asks to close the one of “\(rescue.name)” first.")
+        Text("macsmart reads one device at a time. " + (rescue.isDirect ? "“\(rescue.name)” is being read directly, so close its rescue first."
+             : "You can start as soon as “\(rescue.name)” is copied."))
             .foregroundStyle(Theme.secondary)
     }
 }
 
 struct RescueRow: View {
     @ObservedObject var rescue: RescueModel
+    /// Which copy it is, for when the name doesn't say.
+    var showsFile = false
     let selected: Bool
 
     var body: some View {
-        Sidebar.Row(condition: rescue.isBusy || rescue.isSearching ? .busy : .unread, symbol: "photo.on.rectangle.angled", title: rescue.name, subtitle: subtitle, selected: selected)
+        Sidebar.Row(condition: rescue.isBusy || rescue.isSearching ? .busy : .unread, symbol: "photo.on.rectangle.angled", title: showsFile ? rescue.copy?.lastPathComponent ?? rescue.name : rescue.name, subtitle: subtitle, selected: selected)
     }
 
     private var subtitle: String {
@@ -101,8 +102,8 @@ struct RescueView: View {
             }
         }
         .confirmationDialog("Keep the copy of this \(rescue.noun)?", isPresented: $asksAboutCopy) {
-            Button("Keep Copy") { Task { await model.closeRescue() } }
-            Button("Move Copy to Trash", role: .destructive) { Task { await model.closeRescue(discardingCopy: true) } }
+            Button("Keep Copy") { Task { await model.closeRescue(rescue) } }
+            Button("Move Copy to Trash", role: .destructive) { Task { await model.closeRescue(rescue, discardingCopy: true) } }
         } message: { Text(aboutCopy) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             // Back from System Settings.
@@ -113,7 +114,7 @@ struct RescueView: View {
     static func percent(_ p: Copier.Progress) -> Int { p.size == 0 ? 0 : p.done >= p.size ? 100 : min(99, Int(p.done * 100 / p.size)) }
 
     private func close() {
-        if rescue.isOurCopy { asksAboutCopy = true } else { Task { await model.closeRescue() } }
+        if rescue.isOurCopy { asksAboutCopy = true } else { Task { await model.closeRescue(rescue) } }
     }
 
     private var aboutCopy: String {
@@ -130,6 +131,7 @@ struct RescueView: View {
 
 /// How to read it.
 struct RescueChoice: View {
+    @EnvironmentObject private var model: AppModel
     @ObservedObject var rescue: RescueModel
 
     var body: some View {
@@ -165,7 +167,10 @@ struct RescueChoice: View {
             }
         }
         .frame(maxWidth: 620, alignment: .leading)
-        Button(rescue.wantsCopy ? "Copy and Look for Files" : "Look for Files") { rescue.start() }.buttonStyle(ActionButton())
+        VStack(alignment: .leading, spacing: 10) {
+            Button(rescue.wantsCopy ? "Copy and Look for Files" : "Look for Files") { rescue.start() }.buttonStyle(ActionButton()).disabled(model.isBusy)
+            if let other = model.rescues.first(where: { $0.id == model.reading }) { OtherReadingNote(rescue: other) }
+        }
     }
 
     private func choosePlace() {

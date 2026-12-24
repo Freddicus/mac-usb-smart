@@ -55,7 +55,7 @@ struct SettingsView: View {
                             HStack {
                                 Button("Open") { open(c) }
                                 Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([c.url]) }
-                                Button("Move to Trash…") { unwanted = c }.disabled(model.rescue?.copy == c.url)
+                                Button("Move to Trash…") { unwanted = c }.disabled(model.openRescue(from: c.url) != nil)
                             }
                         } label: {
                             Text(c.map.device.name)

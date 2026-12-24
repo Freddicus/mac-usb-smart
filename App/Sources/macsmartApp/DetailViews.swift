@@ -7,8 +7,8 @@ struct DetailView: View {
 
     var body: some View {
         Group {
-            if model.selection == .rescue, let rescue = model.rescue {
-                RescueView(rescue: rescue).id(ObjectIdentifier(rescue))
+            if let rescue = model.selectedRescue {
+                RescueView(rescue: rescue).id(rescue.id)
             } else { Page { content } }
         }
         .font(.system(size: 13.5))

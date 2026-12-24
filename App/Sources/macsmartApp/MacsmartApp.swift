@@ -66,9 +66,9 @@ struct DriveCommands: View {
         Button("Run Extended Test…") { model.confirmingExtendedTest = true }.disabled(drive?.kind != .drive)
         Button("Rescue Files…") { drive.map(model.startRescue) }.disabled(!model.canRescue(drive))
         Divider()
-        let onRescue = model.selection == .rescue
-        Button("Stop") { if onRescue { model.rescue?.stop() } else { model.stop() } }
-            .keyboardShortcut(".").disabled(!onRescue && (model.job == nil || model.job?.stopping == true))
+        let rescue = model.selectedRescue
+        Button("Stop") { if let rescue { rescue.stop() } else { model.stop() } }
+            .keyboardShortcut(".").disabled(rescue == nil && (model.job == nil || model.job?.stopping == true))
         Divider()
         if let drive = model.selectedDrive, let first = model.openable(drive).first {
             Button("Open \(first.name) in Finder") { model.openInFinder(first) }.keyboardShortcut("r", modifiers: [.command, .shift])
@@ -129,13 +129,13 @@ struct MainWindow: View {
     }
 
     private var title: String {
-        if model.selection == .rescue, let r = model.rescue { return r.name }
+        if let r = model.selectedRescue { return r.name }
         if let r = model.selectedReport { return ReportText(r.report).model }
         return model.selectedDrive?.title ?? "macsmart"
     }
 
     private var subtitle: String {
-        if model.selection == .rescue { return "Rescue" }
+        if model.selectedRescue != nil { return "Rescue" }
         return model.selectedReport.map { "Read \($0.date.formatted(.relative(presentation: .named)))" } ?? ""
     }
 
@@ -192,7 +192,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Quitting in the middle of a job stops it, and waits until the volumes are back.
     @MainActor func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model = AppDelegate.model else { return .terminateNow }
-        guard let job = model.job else { return endRescue(of: model, sender) }
+        guard let job = model.job else { return endRescues(of: model, sender) }
         if job.progress.operation != .read {
             let alert = NSAlert()
             let check = job.progress.operation == .check
@@ -203,29 +203,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             alert.addButton(withTitle: check ? "Keep Checking" : "Keep Testing")
             guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
         }
+        model.isQuitting = true
         model.stop()
         Task {
             while model.job != nil { try? await Task.sleep(nanoseconds: 100_000_000) }
-            await model.closeRescue()
+            await model.closeRescues()
             Scratch.removeAll()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater
     }
 
-    /// Its temporary files go, and its copy stays.
-    @MainActor private func endRescue(of model: AppModel, _ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let rescue = model.rescue else { return .terminateNow }
-        if rescue.isBusy {
-            let alert = NSAlert(), saving = rescue.saving != nil
-            alert.messageText = saving ? "Stop saving and quit?" : "Stop copying and quit?"
-            alert.informativeText = saving ? "The files that are saved already stay where they are." : "What was copied is kept, and you can go on with it later."
+    /// Their temporary files go, and their copies stay.
+    @MainActor private func endRescues(of model: AppModel, _ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard !model.rescues.isEmpty else { return .terminateNow }
+        let busy = model.rescues.filter(\.isBusy)
+        if !busy.isEmpty {
+            let alert = NSAlert(), saving = busy.contains { $0.saving != nil }, copying = busy.contains { $0.saving == nil }
+            alert.messageText = saving && copying ? "Stop saving and copying, and quit?" : saving ? "Stop saving and quit?" : "Stop copying and quit?"
+            alert.informativeText = [saving ? "The files that are saved already stay where they are." : nil,
+                                     copying ? "What was copied is kept, and you can go on with it later." : nil].compactMap { $0 }.joined(separator: " ")
             alert.addButton(withTitle: "Stop and Quit")
-            alert.addButton(withTitle: saving ? "Keep Saving" : "Keep Copying")
+            alert.addButton(withTitle: saving && copying ? "Cancel" : saving ? "Keep Saving" : "Keep Copying")
             guard alert.runModal() == .alertFirstButtonReturn else { return .terminateCancel }
         }
         Task {
-            await model.closeRescue()
+            await model.closeRescues()
             Scratch.removeAll()
             sender.reply(toApplicationShouldTerminate: true)
         }

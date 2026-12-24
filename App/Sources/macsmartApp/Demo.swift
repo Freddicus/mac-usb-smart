@@ -191,7 +191,7 @@ private extension DriveReport {
 
     private func rescue(_ drive: DriveInfo, _ model: AppModel) {
         model.startRescue(drive)
-        guard let rescue = model.rescue, screen != "choice" else { return }
+        guard let rescue = model.rescues.last, screen != "choice" else { return }
         rescue.wantsCopy = screen != "direct"
         rescue.start()
         if screen == "keeps" {
