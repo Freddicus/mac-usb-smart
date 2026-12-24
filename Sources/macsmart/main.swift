@@ -8,12 +8,14 @@
 //
 //   sudo macsmart check [diskN | <USB serial> | --location 0xLOCATION]
 //
+//   sudo macsmart rescue diskN [--copy FILE] [--to DIR]
+//
 //   macsmart show <dump folder>
 //
 // Read-only: only TEST UNIT READY, INQUIRY, REQUEST SENSE, IDENTIFY DEVICE, SMART READ
 // DATA/THRESHOLDS/LOG/RETURN STATUS and READ LOG EXT are ever sent. `selftest` can also
-// start a short or extended self-test, and stop it. `check` sends no commands of its own: it reads
-// the disk through macOS.
+// start a short or extended self-test, and stop it. `check` and `rescue` send no commands of their own:
+// they read the disk through macOS.
 
 import Foundation
 import IOKit
@@ -142,6 +144,18 @@ usage:
       nothing and unmounts nothing. Takes a few minutes for a small one, hours for a big hard drive.
       Ctrl-C stops it.
 
+  sudo macsmart rescue diskN [--copy FILE] [--to DIR] [options]
+  macsmart rescue FILE [--to DIR] [options]
+      Get files off a card or drive that macOS can't open. Nothing is ever written to it. FILE is a
+      copy made with --copy, or any other image of a disk. Without --to, it lists what it finds.
+      --copy FILE           copy all of it first, and work from the copy: best for a failing one.
+                            The same command again goes on with an unfinished copy.
+      --to DIR              save the files there. Existing files are never replaced.
+      --by-content          also look for files that no folder mentions, which reads all of it
+                            (with a copy, that is always done)
+      --low-resolution      include the small copies that security cameras keep of each recording
+      --json                machine-readable result on stdout
+
   sudo macsmart selftest [<USB serial> | diskN | --location 0xLOCATION] [--extended] [options]
       Have the drive test itself, then report as `read` does. The short test takes a minute or
       two; the extended test reads the whole drive, which takes hours on a large hard drive.
@@ -154,6 +168,8 @@ usage:
 
 exit codes: 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage, 77 macOS denies access to the drive
       After `check`: 0 all of it could be read, 4 some of it couldn't, 5 not finished.
+      After `rescue`: 0 all that was found is fine, 4 something is damaged or unreadable, 5 not finished,
+      1 a file could not be written.
 """
 
 // MARK: list
@@ -684,6 +700,7 @@ case "list": cmdList()
 case "read": cmdRead(parseReadOptions(args.dropFirst(2)))
 case "check": cmdCheck(args.dropFirst(2))
 case "serve": cmdServe(args.dropFirst(2))
+case "rescue": cmdRescue(args.dropFirst(2))
 case "selftest": cmdSelfTest(parseReadOptions(args.dropFirst(2), selfTest: true))
 case "show": cmdShow(args.dropFirst(2))
 case "-h", "--help", "help", nil: print(usage)

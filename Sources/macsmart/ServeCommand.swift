@@ -16,6 +16,10 @@ func cmdServe(_ args: ArraySlice<String>) {
     }
     let (fd, disk) = openForRescue(name)
     signal(SIGPIPE, SIG_IGN)
+    // Ctrl-C is for the process at the other end. This one ends when that closes the line; if it went first,
+    // that would look like a device that disappeared.
+    signal(SIGINT, SIG_IGN)
+    signal(SIGHUP, SIG_IGN)
     serve(size: disk.sizeBytes, blockSize: blockSize(fd), input: STDIN_FILENO, output: STDOUT_FILENO) { readRaw(fd, disk, $0, $1) }
     exit(0)
 }

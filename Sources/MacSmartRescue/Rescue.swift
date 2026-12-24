@@ -56,6 +56,15 @@ public final class Rescue: @unchecked Sendable {
         public var unfinished = false
         /// Bytes that nothing is known about: never read, or unreadable.
         public var unread: UInt64 = 0
+        /// Recordings that a camera card's index lists, with nothing in their place; and how many end earlier
+        /// than it says. A card that holds less than it claims looks like that.
+        public var emptyRecordings: [Date] = []
+        public var cutRecordings = 0
+        public init(volumes: [FoundVolume] = [], searchedByContent: Bool = false, unfinished: Bool = false) {
+            self.volumes = volumes
+            self.searchedByContent = searchedByContent
+            self.unfinished = unfinished
+        }
     }
 
     public let source: ByteSource
@@ -73,10 +82,21 @@ public final class Rescue: @unchecked Sendable {
     /// `found` gets the items as they turn up, in several goes. `byContent`: also looks at every sector that
     /// no complete file covers, which means reading almost everything.
     public func search(byContent: Bool, cancelled: @escaping () -> Bool = { false }, progress: (Stage) -> Void = { _ in }, found: ([RescueItem]) -> Void) -> Summary {
+        var out = look(byContent: byContent, cancelled: cancelled, progress: progress, found: found)
+        out.unread = unread
+        return out
+    }
+
+    /// Of a copy, all that isn't in it. Straight from the device, only what failed: the rest just wasn't needed.
+    public var unread: UInt64 {
+        guard let map = (source as? DeviceCopy)?.map else { return 0 }
+        return isDirect ? map.unreadable.union(map.failed).total : map.size - min(map.size, map.done.total)
+    }
+
+    private func look(byContent: Bool, cancelled: @escaping () -> Bool, progress: (Stage) -> Void, found: ([RescueItem]) -> Void) -> Summary {
         var out = Summary()
         progress(.looking)
         out.volumes = Partitions.find(source)
-        if let copy = source as? DeviceCopy { out.unread = copy.size - min(copy.size, copy.map.done.total) }
 
         if out.volumes.contains(where: { $0.format == .camera }), let card = CameraCard(source) {
             camera = card
@@ -85,8 +105,13 @@ public final class Rescue: @unchecked Sendable {
             for (i, r) in card.recordings.enumerated() {
                 if cancelled() { out.unfinished = true; break }
                 progress(.checking(done: i, of: card.recordings.count))
-                let items = isDirect ? [item(r)] : card.clips(in: r, cancelled: cancelled).map(item)
-                if !items.isEmpty { found(items) }
+                if isDirect { found([item(r)]); continue }
+                let clips = card.clips(in: r, cancelled: cancelled)
+                if !clips.isEmpty { found(clips.map(item)) }
+                // What wasn't copied may well be there.
+                if cancelled() || source.has(r.area.range) == false { continue }
+                if clips.isEmpty { if let start = r.start { out.emptyRecordings.append(start) } }
+                else if Rescue.isCut(r, clips) { out.cutRecordings += 1 }
             }
             if card.vanished, isDirect { out.unfinished = true }
             return out
@@ -315,6 +340,11 @@ public final class Rescue: @unchecked Sendable {
     }
 
     var card: CameraCard? { camera }
+
+    static func isCut(_ r: CameraCard.Recording, _ clips: [CameraCard.Clip]) -> Bool {
+        guard let end = r.end, let last = clips.map(\.end).max() else { return false }
+        return end.timeIntervalSince1970 - Double(last) / 1000 > 5
+    }
 
     /// Keeps the order.
     static func parallel<A, B>(_ a: [A], _ body: (A) -> B) -> [B] {

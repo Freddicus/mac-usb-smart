@@ -371,3 +371,18 @@ public func mountedBSDNames() -> Set<String> {
     }
     return out
 }
+
+extension AdapterInfo {
+    /// A number that belongs to the medium itself. A card reader's own serial number says nothing about the
+    /// card in it, nor an adapter's about its drive, and some makers give every device the same one.
+    public var mediumSerial: String? {
+        switch kind {
+        case .builtInCard: return card?.serial.map { String($0) }
+        case .card, .drive: return nil
+        case .flashDrive:
+            let s = serial.trimmingCharacters(in: .whitespaces)
+            let isPlaceholder = s.count < 4 || Set(s).count < 3 || "0123456789ABCDEF0123456789ABCDEF".contains(s.uppercased())
+            return isPlaceholder ? nil : s
+        }
+    }
+}

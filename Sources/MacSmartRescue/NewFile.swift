@@ -9,6 +9,8 @@ public enum SaveProblem: Error, Equatable, CustomStringConvertible, LocalizedErr
     case gone
     /// There is no whole picture to start from.
     case noPicture
+    /// A camera card's index lists it, but its place is empty.
+    case nothingThere
     case system(String)
     public var description: String {
         switch self {
@@ -18,6 +20,7 @@ public enum SaveProblem: Error, Equatable, CustomStringConvertible, LocalizedErr
         case .stopped: return "stopped"
         case .gone: return "the device stopped responding"
         case .noPicture: return "it has no complete picture to start from"
+        case .nothingThere: return "the card lists it, but there is nothing in its place"
         case .system(let s): return s
         }
     }

@@ -16,6 +16,13 @@ extension Rescue {
         public var failed: [(name: String, problem: SaveProblem)] = []
         /// Why it ended early, and at which file.
         public var ended: (name: String, problem: SaveProblem)?
+        /// Camera recordings that end earlier than the card's index says.
+        public var cut = 0
+        init(saved: [Saved] = [], failed: [(name: String, problem: SaveProblem)] = [], ended: (name: String, problem: SaveProblem)? = nil) {
+            self.saved = saved
+            self.failed = failed
+            self.ended = ended
+        }
     }
 
     /// Reads each item once, checks what came out, and puts damaged and incomplete ones in a folder of their own.
@@ -35,7 +42,8 @@ extension Rescue {
                     card?.vanished = false
                     let clips = card?.clips(in: r, cancelled: cancelled) ?? []
                     if isDirect, card?.vanished == true { throw SaveProblem.gone }
-                    if clips.isEmpty { throw cancelled() ? SaveProblem.stopped : SaveProblem.noPicture }
+                    if clips.isEmpty { throw cancelled() ? SaveProblem.stopped : SaveProblem.nothingThere }
+                    if Rescue.isCut(r, clips) { out.cut += 1 }
                     for c in clips { out.saved.append(try saveClip(item, c, to: folder, cancelled: cancelled)) }
                 }
             } catch let p as SaveProblem {

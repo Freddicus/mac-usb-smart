@@ -195,3 +195,68 @@ private struct Mixed {
         }
     }
 }
+
+@Test func recordingsThatTheIndexListsButAreGoneAreMentioned() throws {
+    // As on a card that holds less than it claims: the index is fine, and what came later is empty.
+    let t0: UInt64 = 1_800_000_000_000, d = try folder()
+    defer { try? FileManager.default.removeItem(at: d) }
+    var c = MadeCamera()
+    func unit(_ first: UInt8, _ n: Int) -> [UInt8] { [0, 0, UInt8(n >> 8), UInt8(n & 255), first] + content(n, n - 1) }
+    func frames(_ t: UInt64, _ at: [UInt64]) -> [[UInt8]] { at.map { MadeCamera.chunk("h264", time: t + $0, $0 == 0 ? unit(0x67, 12) + unit(0x68, 5) + unit(0x65, 300) : unit(0x41, 200)) } }
+    c.entry(0, kind: 1, start: t0, end: t0 + 132)
+    c.fill(0, frames(t0, [0, 66, 132]))
+    c.entry(1, kind: 1, start: t0 + 10_000, end: t0 + 60_000)                    // stops after a second
+    c.fill(1, frames(t0 + 10_000, [0, 500, 1000]))
+    c.entry(2, kind: 1, start: t0 + 70_000, end: t0 + 90_000)                    // empty
+    c.entry(3, kind: 1, start: 0, end: 0)                                        // empty, and never had a time
+    let (r, items, sum) = search(PretendDevice(c.bytes))
+    #expect(items.count == 2 && items.allSatisfy { $0.state == .complete })
+    #expect(sum.emptyRecordings == [Date(timeIntervalSince1970: 1_800_000_070)] && sum.cutRecordings == 1)
+    let report = RescueReport(name: "x", items: items, summary: sum)
+    #expect(report.hasDamage && report.exitCode == 4 && report.render(list: false).contains("1 more recording"))
+    _ = r
+    // A copy that was stopped early says that part of it is missing, not that the card is empty there.
+    let copy = try DeviceCopy.create(at: d.appendingPathComponent("a.img"), device: .init(name: "a", kind: "b", key: nil), size: UInt64(c.bytes.count))
+    let place = UInt64(4 * MadeCamera.slotSize)
+    let short = PretendDevice(c.bytes)
+    short.bad = [place..<place + UInt64(MadeCamera.slotSize)]
+    _ = copy.fill(from: short)
+    let partial = search(copy)
+    #expect(partial.2.emptyRecordings.isEmpty && partial.2.unread > 0)
+    try FileManager.default.removeItem(at: d.appendingPathComponent("a.img"))
+    try FileManager.default.removeItem(at: d.appendingPathComponent("a.img.macsmart"))
+    // Straight from the card it shows when they are saved.
+    let direct = search(PretendDevice(c.bytes), byContent: false, direct: true)
+    let out = direct.0.save(direct.1, to: d)
+    #expect(out.saved.count == 2 && out.failed.map(\.problem) == [.nothingThere, .nothingThere])
+    #expect(RescueReport(name: "x", items: direct.1, summary: direct.2, saved: out).exitCode == 4)
+}
+
+@Test func theReportSaysWhatIsMissing() {
+    let good = RescueItem(id: 1, kind: .photo, name: "a\u{1B}[31m.jpg", folder: ["x"], date: nil, size: 1000, state: .complete, place: .file([]))
+    var bad = good
+    bad.id = 2; bad.state = .damaged
+    var sum = Rescue.Summary(volumes: [FoundVolume(span: Span(offset: 0, length: 9), format: .fat)], searchedByContent: true)
+    func report(_ i: [RescueItem], _ s: Rescue.Summary, _ saved: Rescue.SaveResult? = nil) -> RescueReport { RescueReport(name: "card", items: i, summary: s, saved: saved) }
+    #expect(report([good], sum).exitCode == 0 && report([good, bad], sum).exitCode == 4 && report([], sum).exitCode == 0)
+    #expect(report([], sum).render(list: true).contains("No files were found.\n"))
+    // A name can't send codes to the terminal.
+    #expect(!report([good], sum).render(list: true).contains("\u{1B}"))
+    sum.unread = 512
+    #expect(report([good], sum).exitCode == 4 && report([], sum).render(list: true).contains("Don't erase it"))
+    sum = Rescue.Summary(searchedByContent: false)
+    #expect(report([], sum).exitCode == 5 && report([], sum).render(list: true).contains("Don't erase it"))
+    sum = Rescue.Summary(searchedByContent: true, unfinished: true)
+    #expect(report([good], sum).exitCode == 5)
+    sum = Rescue.Summary(searchedByContent: true)
+    #expect(report([good], sum, .init(ended: ("a", .stopped))).exitCode == 130)
+    #expect(report([good], sum, .init(ended: ("a", .diskFull))).exitCode == 5)
+    #expect(report([good], sum, .init(failed: [("a", .tooLarge)])).exitCode == 1)
+    // What was found out while saving counts.
+    var unknown = good
+    unknown.state = .notRead
+    let saved = Rescue.SaveResult(saved: [.init(item: 1, url: URL(fileURLWithPath: "/x/a.jpg"), state: .damaged)])
+    #expect(report([unknown], sum, saved).exitCode == 4 && report([unknown], sum, saved).renderJSON().contains("\"state\" : \"damaged\""))
+    sum.volumes = [FoundVolume(span: Span(offset: 0, length: 9), format: .bitLocker)]
+    #expect(report([], sum).render(list: true).contains("encrypted"))
+}

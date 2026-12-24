@@ -1,0 +1,239 @@
+// macsmart rescue: files off a card or drive that macOS can't mount. Only `macsmart serve`, a process of
+// its own, has root's rights; everything that looks at the device's contents runs as the user.
+
+import Darwin
+import Foundation
+import MacSmartCore
+import MacSmartDevices
+import MacSmartRescue
+
+func cmdRescue(_ args: ArraySlice<String>) {
+    var name: String?, copyPath: String?, target: String?
+    var json = false, byContent = false, lowResolution = false
+    var it = args.makeIterator()
+    while let a = it.next() {
+        switch a {
+        case "--copy": guard let v = it.next(), !v.isEmpty else { fail("--copy needs a file name, like card.img", code: 2) }; copyPath = v
+        case "--to": guard let v = it.next(), !v.isEmpty else { fail("--to needs a folder", code: 2) }; target = v
+        case "--by-content": byContent = true
+        case "--low-resolution": lowResolution = true
+        case "--json": json = true
+        default:
+            if a.hasPrefix("-") { fail("unknown option \(a)\n\(usage)", code: 2) }
+            guard name == nil else { fail("only one disk or copy, please", code: 2) }
+            name = a
+        }
+    }
+    guard let name else { fail("name a disk, like disk4, or a copy of one, like card.img (see `macsmart list`)", code: 2) }
+    let isDevice = isDiskName(name) && !FileManager.default.fileExists(atPath: name)
+    if !isDevice, copyPath != nil { fail("--copy goes with a disk. \(name) is a file already", code: 2) }
+
+    var served: ServedSource?, source: DeviceCopy, direct = false, scratch: URL?, label = name
+    if isDevice {
+        // The user's rights come back before anything on the device is looked at, and before any file is made.
+        let (s, device, disk) = serveDevice(name)
+        served = s
+        dropRoot()
+        label = "\(device.name) (\(disk.bsdName), \(Fmt.bytes(disk.sizeBytes)))"
+        let known = CopyMap.Device(name: device.name, kind: device.kind.rawValue, key: device.mediumSerial)
+        installSignalHandlers()
+        if let copyPath {
+            source = copyDevice(s, known, label, to: URL(fileURLWithPath: copyPath), goOn: target != nil || !json)
+        } else {
+            direct = true
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-\(UUID().uuidString)")
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                let free = (try? dir.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity ?? 0
+                source = try DeviceCopy.create(at: dir.appendingPathComponent("read"), device: known, size: s.size, live: s, limit: min(2_000_000_000, UInt64(max(0, free)) / 2))
+            } catch { fail("\(error)") }
+            scratch = dir
+            status("Reading straight from \(label). Nothing is written to it. If it is failing, --copy is kinder to it.")
+        }
+    } else {
+        installSignalHandlers()
+        do { source = try DeviceCopy.open(URL(fileURLWithPath: name)) } catch { fail("\(error)", code: 2) }
+    }
+    func leave(_ code: Int32) -> Never {
+        served?.close()
+        source.close()
+        if let scratch { try? FileManager.default.removeItem(at: scratch) }
+        exit(code)
+    }
+
+    let folder = target.map { URL(fileURLWithPath: $0) }
+    if let folder {
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) } catch {
+            status("macsmart: could not make the folder \(folder.path): \(error.localizedDescription)")
+            leave(1)
+        }
+    }
+
+    let rescue = Rescue(source, direct: direct)
+    var items: [RescueItem] = []
+    let line = StatusLine()
+    let summary = rescue.search(byContent: byContent || !direct, cancelled: { cancellation.cancelled }, progress: { p in
+        switch p {
+        case .looking: line.show("Looking for files")
+        case .checking(let done, let all): line.show("Checking files: \(done) of \(all)")
+        case .content(let f): line.show("Searching by content: \(Int(f * 100))%")
+        }
+    }) { items += $0 }
+    line.end()
+
+    let shown = lowResolution ? items : items.filter { !$0.lowResolution }
+    var report = RescueReport(name: label, items: shown, summary: summary, hidden: items.count - shown.count)
+    if let folder, !shown.isEmpty, !cancellation.cancelled {
+        let total = shown.reduce(0) { $0 + $1.size }
+        report.saved = rescue.save(shown, to: folder, cancelled: { cancellation.cancelled }) { done, bytes in
+            line.show("Saving: \(done) of \(shown.count), \(total == 0 ? 100 : min(100, bytes * 100 / total))%")
+        }
+        line.end()
+        // Straight from a device, most of the reading happens here.
+        report.summary.unread = rescue.unread
+    }
+    print(json ? report.renderJSON() : report.render(list: folder == nil), terminator: json ? "\n" : "")
+    if report.saved?.ended?.problem == .gone || (direct && summary.unfinished && !cancellation.cancelled) {
+        status("The device stopped responding. Unplug it, wait ten seconds, plug it back in, and use --copy: a copy goes on where it stopped.")
+    }
+    leave(cancellation.cancelled ? 130 : report.exitCode)
+}
+
+/// Shows one line over and over in a terminal, and now and then a new one elsewhere.
+private final class StatusLine {
+    private let live = isatty(STDERR_FILENO) == 1
+    private var last = "", at = -Double.infinity, width = 0
+    func show(_ s: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard s != last, now - at > (live ? 0.1 : 5) else { return }
+        last = s
+        at = now
+        guard live else { status("  " + s); return }
+        let text = "\r  " + s.padding(toLength: max(width, s.count), withPad: " ", startingAt: 0)
+        width = s.count
+        _ = text.withCString { write(STDERR_FILENO, $0, strlen($0)) }
+    }
+    func end() {
+        if live, width > 0 { status("") }
+        width = 0
+        last = ""
+        at = -.infinity
+    }
+}
+
+// MARK: Root
+
+/// Starts `macsmart serve` as root and gives back this end of the line.
+private func serveDevice(_ name: String) -> (ServedSource, AdapterInfo, DiskInfo) {
+    let (device, disk) = findDisk(name, location: nil)
+    if geteuid() == 0 {
+        guard let uid = ProcessInfo.processInfo.environment["SUDO_UID"].flatMap({ uid_t($0) }), uid != 0 else {
+            fail("""
+            run this with sudo from your own account. What is on a damaged card can't be trusted, so macsmart gives up root's \
+            rights before it looks at it, and for that it needs to know whose rights to go on with.
+            """, code: 2)
+        }
+    } else if !isTestImage(name) {
+        fail("needs root to read the whole disk: run with sudo")
+    }
+    let mounted = mountedBSDNames(), inUse = device.disks.filter { mounted.contains($0.bsdName) && ($0.bsdName == disk.bsdName || $0.bsdName.hasPrefix(disk.bsdName + "s")) }
+    if !inUse.isEmpty { status("macOS has \(inUse.map(\.bsdName).joined(separator: ", ")) mounted, so you can also copy its files in Finder.") }
+
+    var ends: [Int32] = [0, 0]
+    guard socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0 else { fail("could not start: \(String(cString: strerror(errno)))") }
+    for e in ends { _ = fcntl(e, F_SETFD, FD_CLOEXEC) }
+    var size = UInt32(MAXPATHLEN), path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+    guard _NSGetExecutablePath(&path, &size) == 0 else { fail("could not find macsmart itself") }
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: String(cString: path))
+    child.arguments = ["serve", disk.bsdName]
+    let far = FileHandle(fileDescriptor: ends[1], closeOnDealloc: false)
+    child.standardInput = far
+    child.standardOutput = far
+    do { try child.run() } catch { fail("could not start the reading part: \(error.localizedDescription)") }
+    close(ends[1])
+    guard let source = ServedSource(fileDescriptor: ends[0]) else {
+        // It has said why.
+        child.waitUntilExit()
+        exit(child.terminationStatus == 0 ? 1 : child.terminationStatus)
+    }
+    return (source, device, disk)
+}
+
+/// For good: there is no way back to root from here, and that is tried out.
+private func dropRoot() {
+    guard geteuid() == 0 else { return }
+    let env = ProcessInfo.processInfo.environment
+    guard let uid = env["SUDO_UID"].flatMap({ uid_t($0) }), uid != 0, let user = getpwuid(uid) else { fail("no such user", code: 2) }
+    let gid = env["SUDO_GID"].flatMap { gid_t($0) } ?? user.pointee.pw_gid
+    guard initgroups(user.pointee.pw_name, Int32(bitPattern: gid)) == 0, setgid(gid) == 0, setuid(uid) == 0,
+          getuid() == uid, geteuid() == uid, getegid() == gid, setuid(0) != 0, seteuid(0) != 0, setegid(0) != 0 || gid == 0 else {
+        fail("could not give up root's rights, so the device wasn't looked at")
+    }
+}
+
+private func isTestImage(_ name: String) -> Bool {
+    #if DEBUG
+    return ProcessInfo.processInfo.environment["MACSMART_CHECK_IMAGE"] == name
+    #else
+    return false
+    #endif
+}
+
+// MARK: Copying
+
+private func copyDevice(_ s: ServedSource, _ known: CopyMap.Device, _ label: String, to url: URL, goOn: Bool) -> DeviceCopy {
+    let copy: DeviceCopy
+    do {
+        if FileManager.default.fileExists(atPath: url.path) {
+            guard FileManager.default.fileExists(atPath: DeviceCopy.mapURL(for: url).path) else {
+                fail("\(url.path) exists already, and isn't an unfinished copy. Choose another name, or list what is on it: macsmart rescue \(url.path)", code: 2)
+            }
+            copy = try DeviceCopy.open(url)
+            let old = copy.map
+            switch old.compare(known, size: s.size) {
+            case .same: break
+            case .different: fail("\(url.lastPathComponent) is a copy of another device (\(old.device.name), \(Fmt.bytes(old.size))). Choose another name", code: 2)
+            case .unsure:
+                guard isatty(STDIN_FILENO) == 1 else { fail("\(url.lastPathComponent) may be a copy of another device of the same kind and size: it has no serial number to tell by. Run this in a terminal to confirm", code: 2) }
+                status("\(url.lastPathComponent) is a copy of a \(old.device.name) of this size, but there is no serial number to tell whether it was this one. Is it the same? [y/N]")
+                guard let a = readLine(), a.lowercased().hasPrefix("y") else { fail("nothing was changed. Choose another name for a new copy", code: 2) }
+            }
+        } else {
+            copy = try DeviceCopy.create(at: url, device: known, size: s.size)
+            let free = (try? url.deletingLastPathComponent().resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity
+            if let free, UInt64(max(0, free)) < s.size {
+                status("The copy may need up to \(Fmt.bytes(s.size)), and \(Fmt.bytes(UInt64(max(0, free)))) are free. Empty areas take no room, so it may still fit.")
+            }
+        }
+    } catch { fail("\(error)") }
+
+    status("Copying \(label) to \(url.path). Nothing is written to the device. Ctrl-C stops it, and the same command goes on later.")
+    let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "copying a device")
+    defer { ProcessInfo.processInfo.endActivity(awake) }
+    let line = StatusLine(), started = ProcessInfo.processInfo.systemUptime, before = copy.map.done.total
+    var badShown: UInt64 = 0
+    let ending = copy.fill(from: s, cancelled: { cancellation.cancelled }) { p in
+        let elapsed = ProcessInfo.processInfo.systemUptime - started, new = p.done - min(p.done, before)
+        var text = "\(p.size == 0 ? 100 : p.done * 100 / p.size)% copied"
+        if elapsed > 5, new > 0, !p.retrying { text += ", about \(ReadCheckReport.duration(elapsed / Double(new) * Double(p.size - p.done))) left" }
+        if p.retrying { text += ", trying the difficult places again" }
+        if p.unreadable > 0 { text += ", \(Fmt.bytes(p.unreadable)) unreadable" }
+        badShown = p.unreadable
+        line.show(text)
+    }
+    line.end()
+    let again = "Run the same command again to go on."
+    switch ending {
+    case .finished:
+        status(badShown > 0 || !copy.map.unreadable.isEmpty ? "Copied, but \(Fmt.bytes(copy.map.unreadable.total)) could not be read. Don't use this device for anything you want to keep." : "All of it is copied.")
+        return copy
+    case .stopped: copy.close(); s.close(); status("Stopped at \(copy.map.done.total * 100 / max(1, s.size))%. \(again)"); exit(130)
+    case .gone:
+        copy.close(); s.close()
+        fail("the device stopped responding. Unplug it, wait ten seconds, plug it back in, and run the same command again: it goes on where it stopped (the disk may have another number then, see `macsmart list`). Or work with what there is: macsmart rescue \(url.path)", code: 5)
+    case .noSpace: copy.close(); s.close(); fail("the disk is full. What was copied is kept. Make room, or move the copy and the file beside it to a bigger disk. \(again)", code: 5)
+    case .tooLarge: copy.close(); s.close(); fail("the disk with \(url.lastPathComponent) can't hold files this big (FAT32 stops at 4 GB). Choose another disk", code: 5)
+    case .writeFailed: copy.close(); s.close(); fail("could not write to \(url.path). What was copied is kept. \(again)", code: 5)
+    }
+}
