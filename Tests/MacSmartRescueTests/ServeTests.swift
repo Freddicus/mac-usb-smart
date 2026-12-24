@@ -14,7 +14,12 @@ final class PretendDevice: ByteSource, @unchecked Sendable {
     private(set) var isGone = false
     private(set) var reads: [(offset: UInt64, length: Int)] = []
     init(_ bytes: [UInt8]) { self.bytes = bytes }
-    convenience init(size: Int) { self.init((0..<size).map { UInt8(truncatingIfNeeded: $0 / 512 &* 7 &+ $0) }) }
+    /// Every sector is different, and none is empty.
+    convenience init(size: Int) {
+        var b = [UInt8](repeating: 0xA5, count: size)
+        for s in stride(from: 0, to: size - 7, by: 512) { for i in 0..<8 { b[s + i] = UInt8(truncatingIfNeeded: (s / 512) >> (i * 8)) } }
+        self.init(b)
+    }
     var size: UInt64 { UInt64(bytes.count) }
     func replug() { isGone = false }
     func forgetReads() { reads = [] }
