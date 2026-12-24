@@ -16,6 +16,8 @@ final class Bytes: ByteSource {
 
 func little(_ v: Int, _ n: Int) -> [UInt8] { (0..<n).map { UInt8(truncatingIfNeeded: v >> (8 * $0)) } }
 func content(_ seed: Int, _ n: Int) -> [UInt8] { (0..<n).map { UInt8(truncatingIfNeeded: ($0 &* 31 &+ seed) >> 1) } }
+/// Instead of a long sum, which older compilers give up on.
+func joined(_ parts: [UInt8]...) -> [UInt8] { parts.flatMap { $0 } }
 
 /// A small FAT volume, made by the rules.
 struct MadeFAT {
@@ -33,7 +35,7 @@ struct MadeFAT {
         rootEntries = bits == 32 ? 0 : 64
         b = []
         b = [UInt8](repeating: 0, count: data + count * 512)
-        put(0, [0xEB, 0x3C, 0x90] + Array("MSDOS5.0".utf8) + little(512, 2) + [1] + little(reserved, 2) + [2] + little(rootEntries, 2))
+        put(0, joined([0xEB, 0x3C, 0x90], Array("MSDOS5.0".utf8), little(512, 2), [1], little(reserved, 2), [2], little(rootEntries, 2)))
         put(21, [0xF8] + little(bits == 32 ? 0 : tableSectors, 2))
         put(32, little(b.count / 512, 4))
         if bits == 32 { put(36, little(tableSectors, 4)); put(44, little(2, 4)) }
@@ -70,7 +72,8 @@ struct MadeFAT {
             : parts[0].padding(toLength: 8, withPad: " ", startingAt: 0) + (parts.count > 1 ? parts[1] : "").padding(toLength: 3, withPad: " ", startingAt: 0)
         // 2016-08-20 14:03:12
         let date = 36 << 9 | 8 << 5 | 20, time = 14 << 11 | 3 << 5 | 6
-        return Array(name.utf8) + [folder ? 0x10 : 0x20, 0] + [UInt8](repeating: 0, count: 7) + little(cluster >> 16, 2) + little(time, 2) + little(date, 2) + little(cluster & 0xFFFF, 2) + little(size, 4)
+        return joined(Array(name.utf8), [folder ? 0x10 : 0x20, 0], [UInt8](repeating: 0, count: 7), little(cluster >> 16, 2), little(time, 2), little(date, 2),
+                      little(cluster & 0xFFFF, 2), little(size, 4))
     }
     static func long(_ name: String, _ short: String, cluster: Int, size: Int) -> [UInt8] {
         let last = entry(short, cluster: cluster, size: size), sum = FAT.checksum(Array(last[0..<11]))
@@ -81,7 +84,8 @@ struct MadeFAT {
         let n = u.count / 13
         for i in (0..<n).reversed() {
             let p = u[(i * 13)..<(i * 13 + 13)].flatMap { little(Int($0), 2) }
-            out += [UInt8(i + 1) | (i == n - 1 ? 0x40 : 0)] + p[0..<10] + [0x0F, 0, sum] + p[10..<22] + [0, 0] + p[22..<26]
+            let order = UInt8(i + 1) | (i == n - 1 ? 0x40 : 0)
+            out += joined([order], Array(p[0..<10]), [0x0F, 0, sum], Array(p[10..<22]), [0, 0], Array(p[22..<26]))
         }
         return out + last
     }
@@ -226,9 +230,13 @@ struct MadeExFAT {
         let live: UInt8 = deleted ? 0 : 0x80, count = u.count
         while u.count % 15 != 0 { u.append(0) }
         let stamp = (36 << 9 | 8 << 5 | 20) << 16 | 14 << 11 | 3 << 5 | 6
-        var out = [0x05 | live, UInt8(1 + u.count / 15), 0, 0] + little(folder ? 0x10 : 0x20, 2) + little(0, 2) + little(stamp, 4) + little(stamp, 4) + [UInt8](repeating: 0, count: 16)
-        out += [0x40 | live, onePiece ? 3 : 1, 0, UInt8(count)] + little(0, 4) + little(size, 8) + little(0, 4) + little(cluster, 4) + little(size, 8)
-        for i in stride(from: 0, to: u.count, by: 15) { out += [0x41 | live, 0] + u[i..<i + 15].flatMap { little(Int($0), 2) } }
+        let more = UInt8(1 + u.count / 15), flags: UInt8 = onePiece ? 3 : 1
+        var out = joined([0x05 | live, more, 0, 0], little(folder ? 0x10 : 0x20, 2), little(0, 2), little(stamp, 4), little(stamp, 4), [UInt8](repeating: 0, count: 16))
+        out += joined([0x40 | live, flags, 0, UInt8(count)], little(0, 4), little(size, 8), little(0, 4), little(cluster, 4), little(size, 8))
+        for i in stride(from: 0, to: u.count, by: 15) {
+            let letters: [UInt8] = u[i..<i + 15].flatMap { little(Int($0), 2) }
+            out += joined([0x41 | live, 0], letters)
+        }
         return out
     }
     var files: [FoundFile] {
@@ -271,7 +279,8 @@ struct MadeExFAT {
     disk.replaceSubrange((4096 * 512)..<(4096 * 512 + v.count), with: v)
     let found = Partitions.find(Bytes(disk))
     #expect(found.map(\.format) == [.unknown, .fat])
-    #expect(found.map(\.span.offset) == [51200, 4096 * 512])
+    let starts: [UInt64] = [51200, 4096 * 512]
+    #expect(found.map(\.span.offset) == starts)
 }
 
 @Test func anythingAtAllIsSurvived() {

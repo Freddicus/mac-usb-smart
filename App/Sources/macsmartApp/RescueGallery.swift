@@ -5,6 +5,8 @@ import MacSmartCore
 import MacSmartRescue
 import QuickLook
 import SwiftUI
+// Holds quickLookPreview. SwiftPM 6.1, which CI has, doesn't find it by itself.
+import _QuickLook_SwiftUI
 
 struct GalleryView: View {
     @ObservedObject var rescue: RescueModel

@@ -25,7 +25,7 @@ struct MadeCamera {
         put(0x600 + i * 512 + 0x13, [kind]); putBE(0x600 + i * 512 + 36, start, 6); putBE(0x600 + i * 512 + 42, end, 6)
     }
     static func chunk(_ tag: String, time: UInt64, _ payload: [UInt8]) -> [UInt8] {
-        Array(tag.utf8.reversed()) + Wire.number(UInt64(payload.count), bytes: 4) + Wire.number(time, bytes: 6) + [0, 0, 1, 0, 0, 0] + payload
+        joined(Array(tag.utf8.reversed()), Wire.number(UInt64(payload.count), bytes: 4), Wire.number(time, bytes: 6), [0, 0, 1, 0, 0, 0], payload)
     }
     static func frame(time: UInt64, key: Bool = false) -> [UInt8] {
         let unit: [UInt8] = [key ? 0x65 : 0x41] + [UInt8](repeating: UInt8(time & 0x7F), count: 40)

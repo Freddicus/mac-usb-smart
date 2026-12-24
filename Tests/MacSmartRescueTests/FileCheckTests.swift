@@ -109,7 +109,11 @@ private func check(_ b: [UInt8], _ t: FileType, length: Int? = nil) -> FileCheck
     var m = MadeCamera()
     let t0: UInt64 = 1_800_000_000_000
     m.entry(0, kind: 1, start: t0, end: t0 + 1000)
-    m.fill(0, (0..<12).map { i in MadeCamera.chunk("h264", time: t0 + UInt64(i) * 66, (i == 0 ? unit(0x67, 12) + unit(0x68, 5) : []) + unit(i == 0 ? 0x65 : 0x41, 400)) })
+    let chunks: [[UInt8]] = (0..<12).map { i in
+        let start: [UInt8] = i == 0 ? unit(0x67, 12) + unit(0x68, 5) : []
+        return MadeCamera.chunk("h264", time: t0 + UInt64(i) * 66, start + unit(i == 0 ? 0x65 : 0x41, 400))
+    }
+    m.fill(0, chunks)
     let card = try #require(m.card), url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
     try MP4.write(try #require(card.clips(in: card.recordings[0]).first), from: card, to: url)
     defer { try? FileManager.default.removeItem(at: url) }

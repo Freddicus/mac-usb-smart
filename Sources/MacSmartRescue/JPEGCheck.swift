@@ -224,6 +224,11 @@ enum JPEGCheck {
             (p + i * 2 + 1).initialize(to: x.ac)
         }
         defer { p.deinitialize(count: blocks.count * 2); p.deallocate() }
-        return body(blocks.enumerated().map { ($0.element.count, UnsafePointer(p + $0.offset * 2), UnsafePointer(p + $0.offset * 2 + 1)) })
+        var tables: [(Int, UnsafePointer<Codes>, UnsafePointer<Codes>)] = []
+        for (i, x) in blocks.enumerated() {
+            let dc = UnsafePointer<Codes>(p + i * 2)
+            tables.append((x.count, dc, dc + 1))
+        }
+        return body(tables)
     }
 }

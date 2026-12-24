@@ -134,7 +134,11 @@ public enum MP4 {
     }
 
     private static func avc1(_ size: (Int, Int), _ sps: [UInt8], _ pps: [UInt8]) -> [UInt8] {
-        let config = [1, sps[1], sps[2], sps[3], 0xFF, 0xE1] + n(UInt64(sps.count), 2) + sps + [1] + n(UInt64(pps.count), 2) + pps
+        // In steps, because older compilers give up on long sums.
+        var config: [UInt8] = [1, sps[1], sps[2], sps[3], 0xFF, 0xE1]
+        config += n(UInt64(sps.count), 2) + sps
+        config.append(1)
+        config += n(UInt64(pps.count), 2) + pps
         let head = n(0, 6) + n(1, 2) + n(0, 16) + n(UInt64(size.0), 2) + n(UInt64(size.1), 2)
         return box("avc1", head + n(0x480000, 4) + n(0x480000, 4) + n(0, 4) + n(1, 2) + n(0, 32) + n(0x18, 2) + n(0xFFFF, 2) + box("avcC", config))
     }
@@ -151,7 +155,10 @@ public enum MP4 {
             rate = rates[index]
             let config: [UInt8] = [UInt8(object << 3 | index >> 1), UInt8((index & 1) << 7 | channels << 3)]
             let decoder: [UInt8] = [0x40, 0x15, 0, 0, 0] + n(0, 8) + [5, 2] + config
-            let descriptor = [3, UInt8(3 + 2 + decoder.count + 3), 0, 2, 0, 4, UInt8(decoder.count)] + decoder + [6, 1, 2]
+            let length = UInt8(decoder.count)
+            var descriptor: [UInt8] = [3, length + 8, 0, 2, 0, 4, length]
+            descriptor += decoder
+            descriptor += [6, 1, 2] as [UInt8]
             entry = box("mp4a", n(0, 6) + n(1, 2) + n(0, 8) + n(UInt64(channels), 2) + n(16, 2) + n(0, 4) + n(UInt64(rate) << 16, 4) + box("esds", n(0, 4) + descriptor))
         }
     }
