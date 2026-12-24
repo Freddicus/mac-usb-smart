@@ -36,7 +36,7 @@ func isSigned(_ url: URL, as requirement: String) -> Bool {
 }
 
 /// Runs the command in a private folder, and removes the folder afterwards.
-func runCommand(_ request: HelperRequest, for user: uid_t, job: CommandRun, team: String, progress: (String) -> Void) -> HelperReply {
+func runCommand(_ request: HelperRequest, for user: uid_t, job: CommandRun, team: String, socket: FileHandle?, progress: (String) -> Void) -> HelperReply {
     let fm = FileManager.default
     let folder = URL(fileURLWithPath: "/var/root/macsmart-\(UUID().uuidString)", isDirectory: true)
     defer { try? fm.removeItem(at: folder) }
@@ -57,7 +57,7 @@ func runCommand(_ request: HelperRequest, for user: uid_t, job: CommandRun, team
     // the program that came with it, so macOS needn't judge it again as a loose file from the internet.
     removexattr(command.path, "com.apple.quarantine", XATTR_NOFOLLOW)
     let (tool, arguments) = CommandRun.inSession(of: user, command, request.arguments(dumpDirectory: pages.path))
-    return job.run(tool, arguments: arguments, pages: pages, progress: progress)
+    return job.run(tool, arguments: arguments, pages: pages, socket: socket, progress: progress)
 }
 
 final class Helper: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
@@ -85,8 +85,9 @@ final class Helper: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
 
     /// Takes the one job slot at once, so a `stop` sent right after `run` finds the job; then runs it
     /// off the connection's queue, so that `stop` can come in at all.
-    func run(_ message: Data, for user: uid_t, owner: ObjectIdentifier, progress: @escaping (String) -> Void, reply: @escaping (HelperReply) -> Void) {
-        guard let request = try? HelperRequest(decoding: message) else {
+    func run(_ message: Data, socket: FileHandle? = nil, for user: uid_t, owner: ObjectIdentifier, progress: @escaping (String) -> Void, reply: @escaping (HelperReply) -> Void) {
+        // Only a disk's bytes go over a socket, and nothing else does.
+        guard let request = try? HelperRequest(decoding: message), (request.operation == .serve) == (socket != nil) else {
             return reply(HelperReply(outcome: .failed, message: "The helper didn’t understand the request."))
         }
         let job = CommandRun()
@@ -97,7 +98,7 @@ final class Helper: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
         }
         guard free else { return reply(HelperReply(outcome: .failed, message: "Another read is still running.")) }
         DispatchQueue.global().async { [self] in
-            let result = runCommand(request, for: user, job: job, team: team, progress: progress)
+            let result = runCommand(request, for: user, job: job, team: team, socket: socket, progress: progress)
             lock.withLock { current = nil; lastUse = Date() }
             reply(result)
         }
@@ -141,6 +142,11 @@ final class Session: NSObject, HelperService {
         guard let user = connection?.effectiveUserIdentifier else { return }
         let app = connection?.remoteObjectProxyWithErrorHandler { _ in } as? HelperListener
         helper.run(request, for: user, owner: owner, progress: { app?.progress($0) }) { reply((try? $0.encoded()) ?? Data()) }
+    }
+
+    func serve(_ request: Data, over socket: FileHandle, reply: @escaping (Data) -> Void) {
+        guard let user = connection?.effectiveUserIdentifier else { return }
+        helper.run(request, socket: socket, for: user, owner: owner, progress: { _ in }) { reply((try? $0.encoded()) ?? Data()) }
     }
 
     func stop() { helper.stop(owner: owner) }

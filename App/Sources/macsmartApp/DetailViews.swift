@@ -310,7 +310,7 @@ struct JobView: View {
         case .read: "Reading this drive"
         case .shortTest: "This drive is testing itself"
         case .extendedTest: "This drive is testing itself"
-        case .check: "Reading all of it"
+        case .check, .serve: "Reading all of it"
         }
     }
 

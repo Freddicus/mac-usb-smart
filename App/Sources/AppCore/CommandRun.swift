@@ -27,15 +27,21 @@ public final class CommandRun: @unchecked Sendable {
     }
 
     /// Returns when the command has ended. `pages` is the folder that it was told to save its raw pages in.
-    public func run(_ command: URL, arguments: [String], pages: URL, progress: (String) -> Void) -> HelperReply {
+    /// `socket`: its input and output, instead of nothing and the report.
+    public func run(_ command: URL, arguments: [String], pages: URL, socket: FileHandle? = nil, progress: (String) -> Void) -> HelperReply {
         let p = Process()
         p.executableURL = command
         p.arguments = arguments
         p.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         p.currentDirectoryURL = pages.deletingLastPathComponent()
-        p.standardInput = FileHandle.nullDevice
         let output = Pipe(), errors = Pipe()
-        p.standardOutput = output
+        if let socket {
+            p.standardInput = socket
+            p.standardOutput = socket
+        } else {
+            p.standardInput = FileHandle.nullDevice
+            p.standardOutput = output
+        }
         p.standardError = errors
         do {
             let started: Bool = try lock.withLock {
@@ -45,6 +51,11 @@ public final class CommandRun: @unchecked Sendable {
                 return true
             }
             guard started else { return HelperReply(outcome: .stopped) }
+            // Only the command may hold it now, or the app would never see it close.
+            if let socket {
+                try? socket.close()
+                try? output.fileHandleForWriting.close()
+            }
         } catch {
             return HelperReply(outcome: .failed, message: "The helper could not start the read: \(error.localizedDescription)")
         }

@@ -92,7 +92,7 @@ func denied() -> Never {
     """, code: 77)
 }
 
-private func findDisk(_ name: String?, location: Int?) -> (AdapterInfo, DiskInfo) {
+func findDisk(_ name: String?, location: Int?) -> (AdapterInfo, DiskInfo) {
     var devices = storageDevices()
     #if DEBUG
     // For tests with a disk image, which needs no root and holds nobody's data.

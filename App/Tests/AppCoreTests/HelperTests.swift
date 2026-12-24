@@ -86,3 +86,57 @@ import Testing
     #expect(p.step == .starting)
     #expect(p.estimatedMinutes == nil)
 }
+
+@Test func servingADiskBecomesExactlyTheseArguments() throws {
+    let r = HelperRequest(serveDisk: 26)
+    #expect(r.arguments(dumpDirectory: "/x/pages") == ["serve", "disk26"])
+    #expect(try HelperRequest(decoding: r.encoded()) == r)
+    #expect((try? HelperRequest(decoding: Data(#"{"operation":"serve","location":0,"includeRAIDSet":false}"#.utf8))) == nil)
+    #expect((try? HelperRequest(decoding: Data(#"{"operation":"serve","location":0,"includeRAIDSet":false,"disk":"4 --x"}"#.utf8))) == nil)
+}
+
+/// Stands in for the helper: writes to the socket that comes with the request.
+private final class Echo: NSObject, HelperService, NSXPCListenerDelegate {
+    func listener(_ l: NSXPCListener, shouldAcceptNewConnection c: NSXPCConnection) -> Bool {
+        c.exportedInterface = NSXPCInterface(with: HelperService.self)
+        c.exportedObject = self
+        c.resume()
+        return true
+    }
+    func run(_ request: Data, reply: @escaping (Data) -> Void) { reply(Data()) }
+    func serve(_ request: Data, over socket: FileHandle, reply: @escaping (Data) -> Void) {
+        let job = CommandRun()
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-no-pages")
+        let answer = job.run(URL(fileURLWithPath: "/bin/cat"), arguments: [], pages: folder, socket: socket) { _ in }
+        reply((try? answer.encoded()) ?? Data())
+    }
+    func stop() {}
+    func version(reply: @escaping (String) -> Void) { reply("") }
+}
+
+@Test func aSocketSurvivesTheTripToTheHelperAndBecomesTheCommandsInputAndOutput() async throws {
+    let echo = Echo(), listener = NSXPCListener.anonymous()
+    listener.delegate = echo
+    listener.resume()
+    defer { listener.invalidate() }
+    let c = NSXPCConnection(listenerEndpoint: listener.endpoint)
+    c.remoteObjectInterface = NSXPCInterface(with: HelperService.self)
+    c.resume()
+    defer { c.invalidate() }
+    var ends: [Int32] = [0, 0]
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+    let mine = FileHandle(fileDescriptor: ends[0], closeOnDealloc: true)
+    let theirs = FileHandle(fileDescriptor: ends[1], closeOnDealloc: true)
+    let reply: Data = try await withCheckedThrowingContinuation { done in
+        let helper = c.remoteObjectProxyWithErrorHandler { done.resume(throwing: $0) } as? HelperService
+        helper?.serve(Data(), over: theirs) { done.resume(returning: $0) }
+        try? theirs.close()
+        Thread.detachNewThread {
+            try? mine.write(contentsOf: Data("sectors".utf8))
+            let back = try? mine.read(upToCount: 7)
+            // `cat` ends only if nobody but us still holds the socket.
+            if back == Data("sectors".utf8) { try? mine.close() }
+        }
+    }
+    #expect(try HelperReply(decoding: reply).outcome == .report)
+}

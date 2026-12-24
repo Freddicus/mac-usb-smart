@@ -683,6 +683,7 @@ switch args.dropFirst().first {
 case "list": cmdList()
 case "read": cmdRead(parseReadOptions(args.dropFirst(2)))
 case "check": cmdCheck(args.dropFirst(2))
+case "serve": cmdServe(args.dropFirst(2))
 case "selftest": cmdSelfTest(parseReadOptions(args.dropFirst(2), selfTest: true))
 case "show": cmdShow(args.dropFirst(2))
 case "-h", "--help", "help", nil: print(usage)

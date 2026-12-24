@@ -144,7 +144,7 @@ A new, undocumented subcommand *(my call: the shape of it)*.
 - Checks every request against the size of the device. It has no other request, no path argument and no output file.
 - Ends when the other end closes.
 
-**In the app:** the helper gets a new `HelperRequest` operation, `serve`, that carries only a disk number, with a test that pins its exact arguments. The helper makes a socket pair, gives one end to the command as standard input and output, and passes the other end to the app over XPC as a file handle. It stays a thin launcher. It still runs one job at a time.
+**In the app:** the helper gets a new `HelperRequest` operation, `serve`, that carries only a disk number, with a test that pins its exact arguments. The app makes a socket pair and passes one end to the helper over XPC as a file handle. The helper gives it to the command as standard input and output. It stays a thin launcher. It still runs one job at a time.
 
 **In the Terminal:** under `sudo`, `rescue` starts `serve` as a child process, then permanently drops to the user in `SUDO_UID` and `SUDO_GID`, groups included, before it parses or writes anything. Run by root without `sudo`, it refuses to parse a device and explains why.
 
@@ -162,7 +162,7 @@ A copy is a plain `.img` plus a small map file beside it, `<name>.img.macsmart`,
   3. The places where the device disappeared, last, in 64 KiB pieces, once each.
 - **After a disconnect,** the same device is waited for and reading goes on past that spot.
 - **Is it the same device?** Size, name and serial number must match. Without a serial number, the user is asked. Contents aren't compared, because a failing stick can return different data each time. That was seen on the failing drive above.
-- **Nothing is read twice** unless it failed, or no longer fits. In direct mode, what was read is kept in the same kind of sparse file, up to 2 GB or half of the free space, whichever is less *(my call)*. When that is full, the oldest previews and file contents go first and the folder lists stay. It is thrown away at the end unless the user switches to a copy.
+- **Nothing is read twice** unless it failed, or no longer fits. In direct mode, what was read is kept in the same kind of sparse file, up to 2 GB or half of the free space, whichever is less *(my call)*. When that is full, what is read next isn't kept. The folder lists come first, so they stay. It is thrown away at the end unless the user switches to a copy.
 - **A copy can come from elsewhere.** An `.img` with no map is treated as fully read.
 - `ReadCheck` stays as it is. The new reader is separate, because it has another goal.
 

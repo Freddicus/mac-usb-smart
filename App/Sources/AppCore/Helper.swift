@@ -22,6 +22,9 @@ public enum HelperNames {
 @objc public protocol HelperService {
     /// Runs one job. Only one runs at a time.
     func run(_ request: Data, reply: @escaping (Data) -> Void)
+    /// Runs a job that hands out a disk's bytes: `socket` becomes the command's input and output, and the
+    /// app keeps the other end. Replies when it's over, which is when the app closes its end.
+    func serve(_ request: Data, over socket: FileHandle, reply: @escaping (Data) -> Void)
     /// Stops the running job, as Ctrl-C would. Its `run` still replies, once everything is back in place.
     func stop()
     func version(reply: @escaping (String) -> Void)
@@ -33,13 +36,13 @@ public enum HelperNames {
 }
 
 public struct HelperRequest: Codable, Equatable, Sendable {
-    public enum Operation: String, Codable, Sendable { case read, shortTest, extendedTest, check }
+    public enum Operation: String, Codable, Sendable { case read, shortTest, extendedTest, check, serve }
     public var operation: Operation
     /// The adapter's USB location, from `massStorageAdapters()`.
     public var location: UInt32
     /// The user agreed to take the drive's AppleRAID set offline for this.
     public var includeRAIDSet: Bool
-    /// For a check, which goes by the disk's number: a card in the Mac's own slot has no USB location.
+    /// For a check or a rescue, which go by the disk's number: a card in the Mac's own slot has no USB location.
     public private(set) var disk: UInt16?
     /// Ask for health data even if it looks like a flash drive.
     public private(set) var anyway: Bool?
@@ -56,13 +59,18 @@ public struct HelperRequest: Codable, Equatable, Sendable {
         self.disk = disk
     }
 
+    public init(serveDisk disk: UInt16) {
+        self.init(operation: .serve, location: 0, includeRAIDSet: false)
+        self.disk = disk
+    }
+
     struct TooLong: Error {}
     struct NoDisk: Error {}
 
     public init(decoding message: Data) throws {
         guard message.count <= 1024 else { throw TooLong() }
         self = try JSONDecoder().decode(HelperRequest.self, from: message)
-        if operation == .check && disk == nil { throw NoDisk() }
+        if operation == .check || operation == .serve, disk == nil { throw NoDisk() }
     }
 
     public func encoded() throws -> Data { try JSONEncoder().encode(self) }
@@ -71,6 +79,7 @@ public struct HelperRequest: Codable, Equatable, Sendable {
     public func arguments(dumpDirectory: String) -> [String] {
         // The command itself refuses anything that isn't a USB storage device or a memory card.
         if operation == .check { return ["check", "disk\(disk ?? .max)", "--json"] }
+        if operation == .serve { return ["serve", "disk\(disk ?? .max)"] }
         var a = [operation == .read ? "read" : "selftest", "--location", String(format: "0x%08x", location),
                  "--json", "--no-drivedb", "--dump", dumpDirectory]
         if operation == .extendedTest { a.append("--extended") }
