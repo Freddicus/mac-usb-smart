@@ -12,13 +12,13 @@ extension Rescue {
     }
     public struct SaveResult: Sendable {
         public var saved: [Saved] = []
-        /// Single files that didn't work out.
-        public var failed: [(name: String, problem: SaveProblem)] = []
-        /// Why it ended early, and at which file.
-        public var ended: (name: String, problem: SaveProblem)?
+        /// Single files that didn't work out. `item`: names aren't unique.
+        public var failed: [(item: Int, name: String, problem: SaveProblem)] = []
+        /// Why it ended early, and at which file. Some clips of a recording may be saved by then.
+        public var ended: (item: Int, name: String, problem: SaveProblem)?
         /// Camera recordings that end earlier than the card's index says.
         public var cut = 0
-        init(saved: [Saved] = [], failed: [(name: String, problem: SaveProblem)] = [], ended: (name: String, problem: SaveProblem)? = nil) {
+        init(saved: [Saved] = [], failed: [(item: Int, name: String, problem: SaveProblem)] = [], ended: (item: Int, name: String, problem: SaveProblem)? = nil) {
             self.saved = saved
             self.failed = failed
             self.ended = ended
@@ -30,7 +30,7 @@ extension Rescue {
         var out = SaveResult(), bytes: UInt64 = 0
         for (i, item) in items.enumerated() {
             progress(i, bytes)
-            if cancelled() { out.ended = (item.name, .stopped); break }
+            if cancelled() { out.ended = (item.id, item.name, .stopped); break }
             do {
                 switch item.place {
                 case .file(let extents):
@@ -48,10 +48,10 @@ extension Rescue {
                 }
             } catch let p as SaveProblem {
                 // These would only happen again with the next one.
-                if [.diskFull, .stopped, .gone].contains(p) { out.ended = (item.name, p); break }
-                out.failed.append((item.name, p))
+                if [.diskFull, .stopped, .gone].contains(p) { out.ended = (item.id, item.name, p); break }
+                out.failed.append((item.id, item.name, p))
             } catch {
-                out.failed.append((item.name, .system(error.localizedDescription)))
+                out.failed.append((item.id, item.name, .system(error.localizedDescription)))
             }
             bytes += item.size
         }

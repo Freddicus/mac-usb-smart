@@ -37,24 +37,30 @@ enum ExFAT {
             }
             return pages[page]!.le32(Int(at & 0xFFFF))
         }
-        func chain(_ first: UInt32, most: Int) -> [UInt32]? {
-            guard clusters.exists(first) else { return nil }
+        /// Not whole if it runs into something that can't be, or in circles.
+        func chain(_ first: UInt32, most: Int) -> (clusters: [UInt32], whole: Bool) {
+            guard clusters.exists(first) else { return ([], false) }
             var out = [first], c = first
             while out.count < most {
                 c = next(c)
                 if c == 0xFFFF_FFFF { break }
-                guard clusters.exists(c), out.count <= Int(l.last) else { return nil }
+                guard clusters.exists(c), out.count <= Int(l.last) else { return (out, false) }
                 out.append(c)
             }
-            return out
+            return (out, true)
         }
 
         var out: [FoundFile] = [], seen = Set<UInt32>()
+        // Deleted folders wait until all others are done: one of those may have taken their place.
+        var later: [(first: UInt32, length: UInt64, path: [String])] = []
         func contents(_ first: UInt32, length: UInt64?, inOnePiece: Bool) -> [UInt8] {
             let most = Int(min((length ?? 32 << 20) / l.clusterSize + 1, 65536))
-            let list = inOnePiece ? (0..<UInt32(max(1, most - 1))).map { first &+ $0 }.filter(clusters.exists) : chain(first, most: most) ?? [first]
-            var b: [UInt8] = []
-            for c in list where b.count < 32 << 20 { b += source.window(offset: clusters.offset(c), length: Int(l.clusterSize)).bytes }
+            let list = inOnePiece ? (0..<UInt32(max(1, most - 1))).map { first &+ $0 }.filter(clusters.exists) : chain(first, most: most).clusters
+            var b: [UInt8] = [], used = Set<UInt32>()
+            for c in list where b.count < 32 << 20 {
+                guard used.insert(c).inserted else { break }
+                b += source.window(offset: clusters.offset(c), length: Int(l.clusterSize)).bytes
+            }
             return b
         }
         func walk(_ b: [UInt8], _ path: [String], deleted: Bool) {
@@ -77,16 +83,19 @@ enum ExFAT {
                 guard !name.isEmpty, !name.contains(0) else { continue }
                 let text = String(decoding: name, as: UTF16.self)
                 if isFolder {
-                    guard clusters.exists(first), size < 256 << 20, seen.count < Clusters.mostFolders, seen.insert(first).inserted else { continue }
-                    walk(contents(first, length: size, inOnePiece: inOnePiece || gone), path + [text], deleted: gone)
+                    guard clusters.exists(first), size < 256 << 20 else { continue }
+                    if gone { if later.count < Clusters.mostFolders { later.append((first, size, path + [text])) }; continue }
+                    guard seen.count < Clusters.mostFolders, seen.insert(first).inserted else { continue }
+                    walk(contents(first, length: size, inOnePiece: inOnePiece), path + [text], deleted: false)
                     continue
                 }
                 var f = FoundFile(folder: path, name: text, size: size, modified: Clusters.date(Int(stamp >> 16), Int(stamp & 0xFFFF)), deleted: gone, extents: [], guessed: false, cut: false)
                 if size > 0 {
                     guard size <= source.size else { f.cut = true; out.append(f); continue }
                     let needed = Int((size + l.clusterSize - 1) / l.clusterSize)
-                    if !inOnePiece, let c = chain(first, most: needed), c.count == needed {
-                        (f.extents, f.cut) = clusters.extents(c, length: size)
+                    let c: (clusters: [UInt32], whole: Bool) = inOnePiece ? ([], false) : chain(first, most: needed)
+                    if c.whole, c.clusters.count == needed {
+                        (f.extents, f.cut) = clusters.extents(c.clusters, length: size)
                         // A deleted file's chain is only what is left of it.
                         f.guessed = gone
                     } else {
@@ -99,6 +108,14 @@ enum ExFAT {
         }
         seen.insert(l.root)
         walk(contents(l.root, length: nil, inOnePiece: false), [], deleted: false)
+        // It may get longer meanwhile.
+        var i = 0
+        while i < later.count {
+            let (first, length, path) = later[i]
+            i += 1
+            guard seen.count < Clusters.mostFolders, seen.insert(first).inserted else { continue }
+            walk(contents(first, length: length, inOnePiece: true), path, deleted: true)
+        }
         return out
     }
 }

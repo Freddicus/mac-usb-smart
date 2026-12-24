@@ -31,7 +31,7 @@ func cmdRescue(_ args: ArraySlice<String>) {
     var served: ServedSource?, source: DeviceCopy, direct = false, scratch: URL?, label = name
     if isDevice {
         // The user's rights come back before anything on the device is looked at, and before any file is made.
-        let (s, device, disk) = serveDevice(name)
+        let (s, device, disk) = serveDevice(name, writingTo: [copyPath, target].compactMap { $0 })
         served = s
         dropRoot()
         label = "\(device.name) (\(disk.bsdName), \(Fmt.bytes(disk.sizeBytes)))"
@@ -51,10 +51,14 @@ func cmdRescue(_ args: ArraySlice<String>) {
             status("Reading straight from \(label). Nothing is written to it. If it is failing, --copy is kinder to it.")
         }
     } else {
+        // It takes no root to read a file, and what is in it can't be trusted either.
+        dropRoot()
         installSignalHandlers()
         do { source = try DeviceCopy.open(URL(fileURLWithPath: name)) } catch { fail("\(error)", code: 2) }
     }
+    let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "rescuing files")
     func leave(_ code: Int32) -> Never {
+        ProcessInfo.processInfo.endActivity(awake)
         served?.close()
         source.close()
         if let scratch { try? FileManager.default.removeItem(at: scratch) }
@@ -123,19 +127,28 @@ private final class StatusLine {
 
 // MARK: Root
 
-/// Starts `macsmart serve` as root and gives back this end of the line.
-private func serveDevice(_ name: String) -> (ServedSource, AdapterInfo, DiskInfo) {
-    let (device, disk) = findDisk(name, location: nil)
-    if geteuid() == 0 {
-        guard let uid = ProcessInfo.processInfo.environment["SUDO_UID"].flatMap({ uid_t($0) }), uid != 0 else {
-            fail("""
-            run this with sudo from your own account. What is on a damaged card can't be trusted, so macsmart gives up root's \
-            rights before it looks at it, and for that it needs to know whose rights to go on with.
-            """, code: 2)
-        }
-    } else if !isTestImage(name) {
-        fail("needs root to read the whole disk: run with sudo")
+/// Whose rights to go on with, and that has to be somebody else than root.
+private func callingUser() -> uid_t {
+    guard let uid = ProcessInfo.processInfo.environment["SUDO_UID"].flatMap({ uid_t($0) }), uid != 0 else {
+        fail("""
+        run this from your own account: with sudo for a disk, without it for a copy. What is on a damaged card can't be \
+        trusted, so macsmart gives up root's rights before it looks at it, and for that it needs to know whose rights to go on with.
+        """, code: 2)
     }
+    return uid
+}
+
+/// Starts `macsmart serve` as root and gives back this end of the line. `writingTo`: must be on other disks.
+private func serveDevice(_ name: String, writingTo paths: [String]) -> (ServedSource, AdapterInfo, DiskInfo) {
+    let (device, disk) = findDisk(name, location: nil)
+    for p in paths {
+        guard let own = diskHolding(path: p) else { continue }
+        // What is stacked on it, like an APFS volume, has a number of its own.
+        if own == disk.bsdName || own.hasPrefix(disk.bsdName + "s") || device.disks.contains(where: { $0.isVirtual && $0.bsdName == own }) {
+            fail("\(p) is on \(disk.bsdName) itself. Nothing may be written there, because that destroys what could still be found. Choose a place on another disk", code: 2)
+        }
+    }
+    if geteuid() == 0 { _ = callingUser() } else if !isTestImage(name) { fail("needs root to read the whole disk: run with sudo") }
     let mounted = mountedBSDNames(), inUse = device.disks.filter { mounted.contains($0.bsdName) && ($0.bsdName == disk.bsdName || $0.bsdName.hasPrefix(disk.bsdName + "s")) }
     if !inUse.isEmpty { status("macOS has \(inUse.map(\.bsdName).joined(separator: ", ")) mounted, so you can also copy its files in Finder.") }
 
@@ -163,9 +176,9 @@ private func serveDevice(_ name: String) -> (ServedSource, AdapterInfo, DiskInfo
 /// For good: there is no way back to root from here, and that is tried out.
 private func dropRoot() {
     guard geteuid() == 0 else { return }
-    let env = ProcessInfo.processInfo.environment
-    guard let uid = env["SUDO_UID"].flatMap({ uid_t($0) }), uid != 0, let user = getpwuid(uid) else { fail("no such user", code: 2) }
-    let gid = env["SUDO_GID"].flatMap { gid_t($0) } ?? user.pointee.pw_gid
+    let uid = callingUser()
+    guard let user = getpwuid(uid) else { fail("there is no user with the number \(uid)", code: 2) }
+    let gid = ProcessInfo.processInfo.environment["SUDO_GID"].flatMap { gid_t($0) } ?? user.pointee.pw_gid
     guard initgroups(user.pointee.pw_name, Int32(bitPattern: gid)) == 0, setgid(gid) == 0, setuid(uid) == 0,
           getuid() == uid, geteuid() == uid, getegid() == gid, setuid(0) != 0, seteuid(0) != 0, setegid(0) != 0 || gid == 0 else {
         fail("could not give up root's rights, so the device wasn't looked at")

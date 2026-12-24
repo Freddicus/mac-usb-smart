@@ -357,6 +357,17 @@ public func findUSBDevice(serial: String?, location: Int?) -> DeviceMatch {
     }
 }
 
+/// The disk of the volume that a file or folder is on, or would be on. nil if it's not on a disk, but on a server.
+public func diskHolding(path: String) -> String? {
+    var url = URL(fileURLWithPath: path), st = statfs()
+    while statfs(url.path, &st) != 0 {
+        guard url.path != "/" else { return nil }
+        url.deleteLastPathComponent()
+    }
+    let from = withUnsafePointer(to: st.f_mntfromname) { $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { String(cString: $0) } }
+    return from.hasPrefix("/dev/") ? String(from.dropFirst(5)) : nil
+}
+
 /// BSD names ("disk36", "disk38s1", ...) that currently have a mounted file system.
 public func mountedBSDNames() -> Set<String> {
     var mounts: UnsafeMutablePointer<statfs>? = nil

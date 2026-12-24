@@ -23,7 +23,7 @@ public struct RescueReport: Sendable {
     /// What is known in the end: saving looks at files that nobody had looked at before.
     private var states: [RescueItem.State] {
         guard let saved else { return items.map(\.state) }
-        let done = Set(saved.saved.map(\.item))
+        let done = Set(saved.saved.map(\.item).filter { $0 != saved.ended?.item })
         return saved.saved.map(\.state) + items.filter { !done.contains($0.id) }.map(\.state)
     }
     private var lost: Int { summary.emptyRecordings.count + (saved?.failed.filter { $0.problem == .nothingThere }.count ?? 0) }
@@ -72,10 +72,11 @@ public struct RescueReport: Sendable {
         var out = "\(name)\n\(RescueReport.describe(summary))\n"
         if list, !items.isEmpty {
             out += "\n"
-            for i in items {
+            let named = items.map { (path: RescueReport.safe($0), item: $0) }
+            for (path, i) in named.sorted(by: { $0.path.localizedStandardCompare($1.path) == .orderedAscending }) {
                 let size = Fmt.bytes(i.size), date = i.date.map { String(Rescue.stamp($0).dropLast(3)).replacingOccurrences(of: ".", with: ":") } ?? ""
                 out += i.state.rawValue.padding(toLength: 13, withPad: " ", startingAt: 0) + String(repeating: " ", count: max(0, 10 - size.count)) + size
-                    + "  " + date.padding(toLength: 16, withPad: " ", startingAt: 0) + "  " + RescueReport.safe(i) + (i.deleted ? "  (deleted)" : "") + "\n"
+                    + "  " + date.padding(toLength: 16, withPad: " ", startingAt: 0) + "  " + path + (i.deleted ? "  (deleted)" : "") + "\n"
             }
         }
         out += "\n"
@@ -143,7 +144,7 @@ public struct RescueReport: Sendable {
         let list = items.map { i -> Output.Item in
             let mine = urls[i.id]
             // Of several clips from one slot, the worst counts.
-            let state = mine.map { m in [RescueItem.State.incomplete, .damaged, .notChecked, .complete].first { s in m.contains { $0.state == s } } ?? i.state } ?? i.state
+            let state = i.id == saved?.ended?.item ? i.state : mine.map { m in [RescueItem.State.incomplete, .damaged, .notChecked, .complete].first { s in m.contains { $0.state == s } } ?? i.state } ?? i.state
             return Output.Item(name: i.name, folder: i.folder.joined(separator: "/"), kind: i.kind, state: state.rawValue, size: i.size, date: i.date.map(iso.string), deleted: i.deleted,
                                unnamed: i.unnamed, savedAs: mine?.map(\.url.path))
         }

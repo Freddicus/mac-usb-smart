@@ -54,8 +54,10 @@ public enum Copier {
                 if givingUp { map.failed.remove(r); map.unreadable.insert(r) } else { map.failed.insert(r) }
                 return false
             case .gone:
+                // Hanging up is how a read that hangs is stopped. That says nothing about the place.
+                if cancelled() { stop = .stopped; return false }
                 map.failed.remove(r)
-                if !givingUp { map.vanished.insert(r) }
+                map.vanished.insert(r)
                 stop = .gone
                 return false
             }
@@ -106,11 +108,8 @@ public enum Copier {
                     let p = small..<min(r.upperBound, (small / piece + 1) * piece)
                     small = p.upperBound
                     if fetch(p, givingUp: true) { good = true }
-                    if let stop {
-                        // With the piece itself put aside, the rest of this MiB is still to be tried.
-                        if stop == .gone { map.vanished.insert(p) }
-                        return stop
-                    }
+                    // If it disappeared, only this piece is put aside. The rest of this MiB is still to be tried.
+                    if let stop { return stop }
                 }
                 inTheThick = !good
             }

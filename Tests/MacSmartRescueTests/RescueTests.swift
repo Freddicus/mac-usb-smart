@@ -249,9 +249,9 @@ private struct Mixed {
     sum = Rescue.Summary(searchedByContent: true, unfinished: true)
     #expect(report([good], sum).exitCode == 5)
     sum = Rescue.Summary(searchedByContent: true)
-    #expect(report([good], sum, .init(ended: ("a", .stopped))).exitCode == 130)
-    #expect(report([good], sum, .init(ended: ("a", .diskFull))).exitCode == 5)
-    #expect(report([good], sum, .init(failed: [("a", .tooLarge)])).exitCode == 1)
+    #expect(report([good], sum, .init(ended: (1, "a", .stopped))).exitCode == 130)
+    #expect(report([good], sum, .init(ended: (1, "a", .diskFull))).exitCode == 5)
+    #expect(report([good], sum, .init(failed: [(1, "a", .tooLarge)])).exitCode == 1)
     // What was found out while saving counts.
     var unknown = good
     unknown.state = .notRead

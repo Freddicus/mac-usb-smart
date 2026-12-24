@@ -107,11 +107,14 @@ enum FAT {
         let table = Table(source, l)
         let clusters = Clusters(source: source, start: l.start, size: l.clusterSize, last: l.last)
         var out: [FoundFile] = [], seen = Set<UInt32>()
+        // Deleted folders wait until all others are done: one of those may have taken their place.
+        var later: [(cluster: UInt32, path: [String])] = []
 
         func folder(_ first: UInt32, deleted: Bool) -> [UInt8] {
-            var bytes: [UInt8] = []
-            let chain = deleted ? [first] : table.chain(first, most: 65536) ?? [first]
-            for c in chain where bytes.count < 32 << 20 {
+            var bytes: [UInt8] = [], used = Set<UInt32>()
+            // Up to a bad link, it is a folder like any other.
+            for c in deleted ? [first] : table.chain(first, most: 65536).clusters where bytes.count < 32 << 20 {
+                guard used.insert(c).inserted else { break }
                 let b = source.window(offset: clusters.offset(c), length: Int(clusters.size)).bytes
                 bytes += b
                 // The rest is never used, and a damaged chain may lead anywhere.
@@ -119,25 +122,26 @@ enum FAT {
             }
             return bytes
         }
-        func walk(_ bytes: [UInt8], _ path: [String], deleted: Bool) {
+        func walk(_ own: UInt32, _ bytes: [UInt8], _ path: [String], deleted: Bool) {
             guard path.count < Clusters.deepest else { return }
+            var near = own
             for e in entries(bytes, strict: deleted).entries where out.count < Clusters.mostFiles {
                 let gone = deleted || e.deleted
                 if e.isFolder {
+                    if gone { if later.count < Clusters.mostFolders { later.append((e.cluster, path + [e.name])) }; continue }
                     guard clusters.exists(e.cluster), seen.count < Clusters.mostFolders, seen.insert(e.cluster).inserted else { continue }
-                    let b = folder(e.cluster, deleted: gone)
-                    // A deleted folder's place may hold something else by now.
-                    if gone, !(b.count > 64 && b[0] == 0x2E && b[32] == 0x2E) { continue }
-                    walk(b, path + [e.name], deleted: gone)
+                    walk(e.cluster, folder(e.cluster, deleted: false), path + [e.name], deleted: false)
                     continue
                 }
                 var f = FoundFile(folder: path, name: e.name, size: e.size, modified: e.modified, deleted: gone, extents: [], guessed: false, cut: false)
                 if e.size > 0 {
                     let needed = Int((e.size + clusters.size - 1) / clusters.size)
                     var first = e.cluster
-                    if gone, l.bits == 32, first >> 16 == 0 { first = withHighHalf(first, name: e.name, near: nil, clusters) }
-                    if !gone, let chain = table.chain(first, most: needed), chain.count == needed {
-                        (f.extents, f.cut) = clusters.extents(chain, length: e.size)
+                    if gone, l.bits == 32, first >> 16 == 0 { first = withHighHalf(first, name: e.name, near: near, clusters) { table.next($0) == 0 } }
+                    if !gone || first >> 16 > 0 { near = first }
+                    let chain: (clusters: [UInt32], whole: Bool) = gone ? ([], false) : table.chain(first, most: needed)
+                    if chain.whole, chain.clusters.count == needed {
+                        (f.extents, f.cut) = clusters.extents(chain.clusters, length: e.size)
                     } else if gone, let free = table.free(from: first, count: needed) {
                         // What was written since then lies between its pieces.
                         (f.extents, f.cut) = clusters.extents(free, length: e.size)
@@ -151,24 +155,34 @@ enum FAT {
             }
         }
         if let root = l.root {
-            walk(source.window(offset: root.offset, length: Int(root.length)).bytes, [], deleted: false)
+            walk(2, source.window(offset: root.offset, length: Int(root.length)).bytes, [], deleted: false)
         } else if clusters.exists(l.rootCluster) {
             seen.insert(l.rootCluster)
-            walk(folder(l.rootCluster, deleted: false), [], deleted: false)
+            walk(l.rootCluster, folder(l.rootCluster, deleted: false), [], deleted: false)
+        }
+        // It may get longer meanwhile.
+        var i = 0
+        while i < later.count {
+            let (c, path) = later[i]
+            i += 1
+            guard clusters.exists(c), seen.count < Clusters.mostFolders, seen.insert(c).inserted else { continue }
+            let b = folder(c, deleted: true)
+            // Its place may hold something else by now.
+            if b.count > 64, b[0] == 0x2E, b[32] == 0x2E { walk(c, b, path, deleted: true) }
         }
         return out
     }
 
     /// Windows clears the upper half of the cluster number when it deletes a file. The start of the file shows
     /// which one it was, if its kind is known; the one nearest to its neighbours, if there are several.
-    static func withHighHalf(_ low: UInt32, name: String, near: UInt32?, _ clusters: Clusters) -> UInt32 {
+    static func withHighHalf(_ low: UInt32, name: String, near: UInt32, _ clusters: Clusters, isFree: (UInt32) -> Bool = { _ in true }) -> UInt32 {
         guard let type = FileType(name: name), clusters.last >> 16 > 0 else { return low }
         var best: (UInt32, UInt32)?
         for high in 0...min(clusters.last >> 16, 0xFFF) {
             let c = high << 16 | low
-            guard clusters.exists(c), clusters.offset(c) + 64 <= clusters.source.size else { continue }
+            guard clusters.exists(c), isFree(c), clusters.offset(c) + 64 <= clusters.source.size else { continue }
             guard case .data(let head) = clusters.source.read(clusters.offset(c), 64), FileType(start: head)?.family == type.family else { continue }
-            let distance = near.map { c > $0 ? c - $0 : $0 - c } ?? high
+            let distance = c > near ? c - near : near - c
             if distance < best?.1 ?? .max { best = (c, distance) }
         }
         return best?.0 ?? low
@@ -206,17 +220,17 @@ enum FAT {
             }
         }
 
-        /// nil if it runs into something that can't be, or in circles.
-        func chain(_ first: UInt32, most: Int) -> [UInt32]? {
-            guard first >= 2, first <= last else { return nil }
+        /// Not whole if it runs into something that can't be, or in circles.
+        func chain(_ first: UInt32, most: Int) -> (clusters: [UInt32], whole: Bool) {
+            guard first >= 2, first <= last else { return ([], false) }
             var out = [first], c = first
             while out.count < most {
                 c = next(c)
                 if c >= 0x0FFF_FFF8 { break }
-                guard c >= 2, c <= last, out.count <= Int(last) else { return nil }
+                guard c >= 2, c <= last, out.count <= Int(last) else { return (out, false) }
                 out.append(c)
             }
-            return out
+            return (out, true)
         }
 
         /// The next clusters that no file has now. nil if the first one is taken.

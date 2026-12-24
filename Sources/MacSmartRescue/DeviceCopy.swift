@@ -9,13 +9,16 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
     public var size: UInt64 { lock.withLock { state.size } }
     public var map: CopyMap { lock.withLock { state } }
 
+    /// Around the state, and never held while the device is asked: a failing one can take minutes to answer.
     private let lock = NSLock()
+    /// Around everything that asks the device, so that no two ask for the same thing.
+    private let asking = NSLock()
     private var state: CopyMap
     private var fd: Int32
     private let hasMap: Bool
     private var live: ByteSource?
     /// How much to keep of what is read directly.
-    private let limit: UInt64
+    public let limit: UInt64
     /// Stretches that turned out to be empty, and which of them are holes in the file by now.
     private var blank = SpanSet(), punched = SpanSet()
 
@@ -51,8 +54,11 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
     }
 
     /// An earlier copy, or any disk image. Without a map of ours, all of it counts as read.
-    public static func open(_ url: URL, live: ByteSource? = nil) throws -> DeviceCopy {
-        let mapFile = try? Data(contentsOf: mapURL(for: url))
+    public static func open(_ url: URL, live: ByteSource? = nil, limit: UInt64 = .max) throws -> DeviceCopy {
+        var mapFile: Data?
+        do { mapFile = try Data(contentsOf: mapURL(for: url)) } catch let e as CocoaError where e.code == .fileReadNoSuchFile {} catch {
+            throw Problem(description: "could not read \(mapURL(for: url).lastPathComponent), which says which parts of the copy are good: \(error.localizedDescription)")
+        }
         let fd = Darwin.open(url.path, (mapFile == nil ? O_RDONLY : O_RDWR) | O_CLOEXEC)
         guard fd >= 0 else { throw Problem(description: "could not open \(url.lastPathComponent): \(String(cString: strerror(errno)))") }
         var st = stat()
@@ -65,7 +71,7 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
                 Darwin.close(fd)
                 throw Problem(description: "the notes beside \(url.lastPathComponent) can't be read, so it isn't clear which parts of the copy are good. Remove \(mapURL(for: url).lastPathComponent) to use the copy as if all of it were")
             }
-            return DeviceCopy(url: url, fd: fd, map: map, hasMap: true, live: live, limit: .max)
+            return DeviceCopy(url: url, fd: fd, map: map, hasMap: true, live: live, limit: limit)
         }
         var map = CopyMap(device: .init(name: url.lastPathComponent, kind: "disk image", key: nil), size: UInt64(st.st_size))
         map.done.insert(0..<map.size)
@@ -96,7 +102,7 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
     public func fill(from source: ByteSource, cancelled: () -> Bool = { false }, progress: (Copier.Progress) -> Void = { _ in }) -> Copier.Ending {
         var working = map
         var saved = ProcessInfo.processInfo.systemUptime
-        let ending = Copier.run(from: source, map: &working, write: { [self] in store($0, $1) }, cancelled: cancelled) { p in
+        let ending = Copier.run(from: source, map: &working, write: { [self] at, bytes in lock.withLock { store(at, bytes) } }, cancelled: cancelled) { p in
             progress(p)
         } checkpoint: { [self] m in
             let now = ProcessInfo.processInfo.systemUptime
@@ -118,7 +124,7 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
         return saveMap() ? ending : ending == .finished ? .writeFailed : ending
     }
 
-    /// Leaves out what is empty, where the disk allows files with holes.
+    /// Leaves out what is empty, where the disk allows files with holes. Lock held.
     private func store(_ offset: UInt64, _ bytes: [UInt8]) -> Copier.Written {
         let grain = 1 << 14
         blank.remove(offset..<offset + UInt64(bytes.count))
@@ -191,52 +197,64 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
     public func read(_ offset: UInt64, _ length: Int) -> Reading {
         guard length > 0 else { return .data([]) }
         let (end, overflow) = offset.addingReportingOverflow(UInt64(length))
-        return lock.withLock {
-            guard !overflow, end <= state.size else { return .unreadable }
+        guard !overflow else { return .unreadable }
+        let range = offset..<end
+        if let r = lock.withLock({ known(range) }) { return r }
+        return asking.withLock {
+            // Somebody else may have asked for it just now.
+            if let r = lock.withLock({ known(range) }) { return r }
+            guard let live = lock.withLock({ self.live }) else { return .gone }
+            let grain = Copier.piece, wide = offset / grain * grain..<min(size, (end + grain - 1) / grain * grain)
             var fresh: [(UInt64, [UInt8])] = []
-            if !state.done.contains(offset..<end) {
-                if state.unreadable.union(state.failed).overlaps(offset..<end) { return .unreadable }
-                guard let live else { return .gone }
-                let grain = Copier.piece
-                let wide = offset / grain * grain..<min(state.size, (end + grain - 1) / grain * grain)
-                for gap in state.done.union(state.unreadable).union(state.failed).gaps(in: wide) {
-                    var at = gap.lowerBound
-                    while at < gap.upperBound {
-                        let r = at..<min(gap.upperBound, at + Copier.chunk)
-                        at = r.upperBound
-                        switch live.read(r.lowerBound, Int(r.upperBound - r.lowerBound)) {
-                        case .data(let d): keep(r, d, &fresh)
-                        case .gone: return .gone
-                        case .unreadable:
-                            // Find the pieces that fail, once, and remember them.
-                            var small = r.lowerBound
-                            while small < r.upperBound {
-                                let p = small..<min(r.upperBound, (small / grain + 1) * grain)
-                                small = p.upperBound
-                                if r.upperBound - r.lowerBound <= grain { state.failed.insert(p); continue }
-                                switch live.read(p.lowerBound, Int(p.upperBound - p.lowerBound)) {
-                                case .data(let d): keep(p, d, &fresh)
-                                case .gone: return .gone
-                                case .unreadable: state.failed.insert(p)
-                                }
+            for gap in lock.withLock({ state.done.union(state.unreadable).union(state.failed).gaps(in: wide) }) {
+                var at = gap.lowerBound
+                while at < gap.upperBound {
+                    let r = at..<min(gap.upperBound, at + Copier.chunk)
+                    at = r.upperBound
+                    switch live.read(r.lowerBound, Int(r.upperBound - r.lowerBound)) {
+                    case .data(let d): keep(r, d, &fresh)
+                    case .gone: return .gone
+                    case .unreadable:
+                        // Find the pieces that fail, once, and remember them.
+                        var small = r.lowerBound
+                        while small < r.upperBound {
+                            let p = small..<min(r.upperBound, (small / grain + 1) * grain)
+                            small = p.upperBound
+                            switch r.upperBound - r.lowerBound <= grain ? .unreadable : live.read(p.lowerBound, Int(p.upperBound - p.lowerBound)) {
+                            case .data(let d): keep(p, d, &fresh)
+                            case .gone: return .gone
+                            case .unreadable: lock.withLock { state.failed.insert(p) }
                             }
                         }
                     }
                 }
-                if state.failed.overlaps(offset..<end) { return .unreadable }
             }
-            var out = [UInt8](repeating: 0, count: length), done = 0
-            while done < length {
-                let n = out.withUnsafeMutableBytes { pread(fd, $0.baseAddress! + done, length - done, off_t(offset) + off_t(done)) }
-                if n > 0 { done += n } else if n == 0 { break } else if errno != EINTR { return .unreadable }
-            }
-            for (at, d) in fresh {
-                let from = max(at, offset), to = min(at + UInt64(d.count), end)
-                guard from < to else { continue }
-                out.replaceSubrange(Int(from - offset)..<Int(to - offset), with: d[Int(from - at)..<Int(to - at)])
-            }
-            return .data(out)
+            return lock.withLock { state.failed.overlaps(range) ? .unreadable : content(range, fresh) }
         }
+    }
+
+    /// What can be said without the device. nil: it has to be asked. Lock held.
+    private func known(_ r: Range<UInt64>) -> Reading? {
+        guard r.upperBound <= state.size else { return .unreadable }
+        if state.done.contains(r) { return content(r, []) }
+        if state.unreadable.overlaps(r) || state.failed.overlaps(r) { return .unreadable }
+        return live == nil ? .gone : nil
+    }
+
+    /// From the file, but for what didn't go into it. Lock held.
+    private func content(_ r: Range<UInt64>, _ fresh: [(UInt64, [UInt8])]) -> Reading {
+        let length = Int(r.upperBound - r.lowerBound)
+        var out = [UInt8](repeating: 0, count: length), done = 0
+        while done < length {
+            let n = out.withUnsafeMutableBytes { pread(fd, $0.baseAddress! + done, length - done, off_t(r.lowerBound) + off_t(done)) }
+            if n > 0 { done += n } else if n == 0 { break } else if errno != EINTR { return .unreadable }
+        }
+        for (at, d) in fresh {
+            let from = max(at, r.lowerBound), to = min(at + UInt64(d.count), r.upperBound)
+            guard from < to else { continue }
+            out.replaceSubrange(Int(from - r.lowerBound)..<Int(to - r.lowerBound), with: d[Int(from - at)..<Int(to - at)])
+        }
+        return .data(out)
     }
 
     public func has(_ range: Range<UInt64>) -> Bool? {
@@ -246,9 +264,13 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
         }
     }
 
-    /// Lock held.
     private func keep(_ r: Range<UInt64>, _ d: [UInt8], _ fresh: inout [(UInt64, [UInt8])]) {
-        if state.done.total + UInt64(d.count) <= limit, store(r.lowerBound, d) == .ok { state.done.insert(r) } else { fresh.append((r.lowerBound, d)) }
+        let kept = lock.withLock { () -> Bool in
+            guard state.done.total + UInt64(d.count) <= limit, store(r.lowerBound, d) == .ok else { return false }
+            state.done.insert(r)
+            return true
+        }
+        if !kept { fresh.append((r.lowerBound, d)) }
     }
 }
 

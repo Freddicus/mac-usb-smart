@@ -47,7 +47,7 @@ enum Partitions {
                 let e = source.window(offset: start, length: count * size).bytes
                 for i in 0..<count {
                     let p = i * size, first = e.le64(p + 32), last = e.le64(p + 40)
-                    if e[p..<p + 16].contains(where: { $0 != 0 }), last >= first { add(first, last - first + 1, block: UInt64(block)) }
+                    if e[p..<p + 16].contains(where: { $0 != 0 }), first > 0, last >= first { add(first, last - first + 1, block: UInt64(block)) }
                 }
                 if !out.isEmpty { return out }
             }

@@ -107,9 +107,11 @@ public final class Rescue: @unchecked Sendable {
                 progress(.checking(done: i, of: card.recordings.count))
                 if isDirect { found([item(r)]); continue }
                 let clips = card.clips(in: r, cancelled: cancelled)
+                // The last one was still being read, so nobody knows whether it's whole.
+                if cancelled() { out.unfinished = true; break }
                 if !clips.isEmpty { found(clips.map(item)) }
                 // What wasn't copied may well be there.
-                if cancelled() || source.has(r.area.range) == false { continue }
+                if source.has(r.area.range) == false { continue }
                 if clips.isEmpty { if let start = r.start { out.emptyRecordings.append(start) } }
                 else if Rescue.isCut(r, clips) { out.cutRecordings += 1 }
             }
@@ -117,7 +119,7 @@ public final class Rescue: @unchecked Sendable {
             return out
         }
 
-        var covered = SpanSet(), prints = Set<Print>(), starts = Set<UInt64>()
+        var covered = SpanSet(), prints: [Print: [[Span]]] = [:], starts: [UInt64: FoundFile] = [:]
         func add(_ files: [FoundFile]) {
             let list = Rescue.sorted(files)
             var at = 0
@@ -129,9 +131,9 @@ public final class Rescue: @unchecked Sendable {
                 for (f, e) in zip(batch, Rescue.parallel(batch, isDirect ? { _ in nil } : { [self] in examine($0) })) {
                     // Of a deleted file whose place now holds something else, nothing is left.
                     if let e, f.deleted, e.state == .damaged, e.nothingLeft { continue }
-                    if let first = f.extents.first { starts.insert(first.offset) }
+                    if let first = f.extents.first { starts[first.offset] = f }
                     if let e {
-                        if let p = e.print { prints.insert(p) }
+                        if let p = e.print { prints[p, default: []].append(f.extents) }
                         if e.state == .complete || !f.guessed && !f.deleted { for s in f.extents { covered.insert(s) } }
                     } else if !f.guessed { for s in f.extents { covered.insert(s) } }
                     items.append(item(f, e))
@@ -212,11 +214,24 @@ public final class Rescue: @unchecked Sendable {
         /// Not even its start is there.
         var nothingLeft = false
     }
-    /// Enough to notice the same file in another place.
+    /// Files that differ in this are different. If it's the same, `isSame` has to look.
     struct Print: Hashable { var length: UInt64; var hash: Data }
 
     static func print(_ s: ByteSource, _ length: UInt64) -> Print {
         Print(length: length, hash: Data(SHA256.hash(data: s.window(offset: 0, length: Int(min(length, 1 << 16))).bytes)))
+    }
+
+    /// Are the first `length` bytes of both the same?
+    private func isSame(_ a: [Span], _ b: [Span], _ length: UInt64) -> Bool {
+        if a == b { return true }
+        let a = ExtentSource(source, a), b = ExtentSource(source, b)
+        var at: UInt64 = 0
+        while at < length {
+            let n = Int(min(1 << 20, length - at)), x = a.window(offset: at, length: n), y = b.window(offset: at, length: n)
+            guard !x.missing, !y.missing, x.bytes == y.bytes else { return false }
+            at += UInt64(n)
+        }
+        return true
     }
 
     /// Looks at all of a file.
@@ -245,6 +260,8 @@ public final class Rescue: @unchecked Sendable {
             if guessed, byName != nil { out.state = .damaged }
             return out
         }
+        // Something else has taken its place, and that isn't what this name was about.
+        if guessed, let byName, !byName.fits(type) { return Examined(state: .damaged, nothingLeft: true) }
         let r = FileCheck.check(s, type, length: size)
         out.date = r.date
         out.print = print(s, r.verdict == .whole || r.verdict == .outline ? r.length : size)
@@ -257,17 +274,21 @@ public final class Rescue: @unchecked Sendable {
         }
         out.nothingLeft = byStart == nil
         // One small photo at the start of a place for a large one: another file has taken it.
-        if guessed, r.verdict == .whole, type == .jpeg, byName == .jpeg, r.length + 4 << 20 < size { out.state = .notChecked }
+        if guessed, r.verdict == .whole, type == .jpeg, byName == .jpeg, Rescue.isShort(r.length, of: size) { out.state = .notChecked }
         return out
     }
+
+    private static func isShort(_ length: UInt64, of size: UInt64) -> Bool { length + 4 << 20 < size }
 
     // MARK: Files without a name
 
     private struct Head { var offset: UInt64; var type: FileType }
 
-    private func carve(_ heads: [Head], covered: inout SpanSet, starts: Set<UInt64>, prints: inout Set<Print>, cancelled: () -> Bool, progress: (Stage) -> Void, found: ([RescueItem]) -> Void) {
+    private func carve(_ heads: [Head], covered: inout SpanSet, starts: [UInt64: FoundFile], prints: inout [Print: [[Span]]], cancelled: () -> Bool, progress: (Stage) -> Void, found: ([RescueItem]) -> Void) {
         // No reliable end, or nothing to tell whether there is one.
         let left = heads.filter { $0.type != .mpeg && $0.type != .bmp }
+        // Files that may not be what they seem. Whole ones in their place are worth more.
+        var doubtful = SpanSet()
         var at = 0
         while at < left.count, !cancelled() {
             progress(.content(fraction: 0.9 + 0.1 * Double(at) / Double(left.count)))
@@ -298,10 +319,18 @@ public final class Rescue: @unchecked Sendable {
                     state = .damaged
                 }
                 if source.has(span.range) == false { state = .incomplete }
-                if state != .damaged { covered.insert(span) }
-                // The same start as a file that has a name, or the same file again.
-                if starts.contains(h.offset), state != .complete { continue }
-                guard prints.insert(print).inserted else { continue }
+                if state == .complete { covered.insert(span) } else {
+                    if doubtful.overlaps(h.offset..<h.offset + 1) { continue }
+                    if state != .damaged { doubtful.insert(span) }
+                }
+                // The same start as a file that has a name. Nobody has looked at that one yet if it's read directly.
+                if let named = starts[h.offset] {
+                    if state != .complete { continue }
+                    if isDirect, r.length <= named.size, !Rescue.isShort(r.length, of: named.size), FileType(name: named.name)?.fits(h.type) != false { continue }
+                }
+                // The same file again.
+                if prints[print, default: []].contains(where: { isSame($0, [span], r.length) }) { continue }
+                prints[print, default: []].append([span])
                 let number = newID()
                 let word = h.type.kind == .photo ? "Photo" : h.type.kind == .video ? "Video" : "File"
                 items.append(RescueItem(id: number, kind: ext == "m4a" ? .other : h.type.kind, name: "\(r.date.map(Rescue.stamp) ?? "\(word) \(number)").\(ext)", folder: [], date: r.date,

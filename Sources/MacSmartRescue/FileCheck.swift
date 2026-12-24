@@ -29,7 +29,7 @@ public enum FileCheck {
         case .jpeg: r = jpeg(s)
         case .png: r = png(s)
         case .gif: r = gif(s)
-        case .isoMedia: r = ISOMedia.check(s)
+        case .isoMedia: r = ISOMedia.check(s, endIsKnown: length != nil)
         case .riff: r = riff(s)
         case .asf: r = asf(s)
         case .mp3: r = MP3.check(s)
@@ -431,37 +431,44 @@ enum ISOMedia {
         return Box(name: String(decoding: h[4..<8], as: UTF8.self), body: at + head..<at + n)
     }
 
-    static func check(_ s: ByteSource) -> FileCheck.Result {
-        var at: UInt64 = 0, moov: Range<UInt64>?, data = false, meta = false
+    /// `endIsKnown`: `s` is the file. If not, it's all that comes after its start.
+    static func check(_ s: ByteSource, endIsKnown: Bool) -> FileCheck.Result {
+        var at: UInt64 = 0, moov: Range<UInt64>?, data = false, meta = false, isOpen = false
         while at + 8 <= s.size {
             let name = String(decoding: s.window(offset: at + 4, length: 4).bytes, as: UTF8.self)
             guard outer.contains(name) else { break }
             guard let b = box(s, at, s.size) else { return .init(verdict: .broken, length: s.size) }
+            // Without a size it reaches to the end of the file. The tables may say where that is.
+            if !endIsKnown, name != "moov", s.window(offset: at, length: 4).bytes.allSatisfy({ $0 == 0 }) {
+                if name == "mdat" { data = true; isOpen = true }
+                break
+            }
             // A second start is another file.
             if name == "ftyp" && at > 0 { break }
             if name == "moov" { moov = b.body } else if name == "mdat" { data = true } else if name == "meta" { meta = true }
             at = b.body.upperBound
         }
         guard data, moov != nil || meta else { return .init(verdict: .broken, length: at) }
-        guard let moov else { return .init(verdict: .outline, length: at) }
+        guard let moov else { return .init(verdict: isOpen ? .broken : .outline, length: at) }
         guard moov.upperBound - moov.lowerBound < 256 << 20 else { return .init(verdict: .outline, length: at) }
         let w = s.window(offset: moov.lowerBound, length: Int(moov.upperBound - moov.lowerBound))
         guard !w.missing else { return .init(verdict: .broken, length: at) }
         let m = w.bytes
-        var date: Date?, verdict = FileCheck.Verdict.outline
+        var date: Date?, verdict = FileCheck.Verdict.outline, reach = (end: at, isSure: true)
         for (name, r) in children(m, 0..<m.count) {
             if name == "mvhd" {
                 let made = m.has(r.lowerBound, 12) ? (m[r.lowerBound] == 1 ? m.be(r.lowerBound + 4, 8) : m.be(r.lowerBound + 4, 4)) : 0
                 // Seconds since 1904. Cameras without a clock leave it at 0.
                 if made > 2_500_000_000, made < 6_000_000_000 { date = Date(timeIntervalSince1970: Double(made) - 2_082_844_800) }
             } else if name == "trak" {
-                switch track(s, m, r, fileEnd: at) {
+                switch track(s, m, r, fileEnd: isOpen ? s.size : at, reach: &reach) {
                 case .broken: return .init(verdict: .broken, length: at, date: date)
                 case .whole: verdict = .whole
                 default: break
                 }
             }
         }
+        if isOpen { return .init(verdict: reach.isSure ? verdict : .outline, length: reach.end, date: date) }
         return .init(verdict: verdict, length: at, date: date)
     }
 
@@ -479,8 +486,8 @@ enum ISOMedia {
     private static func child(_ m: [UInt8], _ r: Range<Int>?, _ name: String) -> Range<Int>? { r.flatMap { r in children(m, r).first { $0.0 == name }?.1 } }
 
     /// Goes to every picture of a film and follows the lengths of its parts. A piece from elsewhere doesn't
-    /// survive that. Other tracks are only looked at for places beyond the end.
-    private static func track(_ s: ByteSource, _ m: [UInt8], _ r: Range<Int>, fileEnd: UInt64) -> FileCheck.Verdict {
+    /// survive that. Other tracks are only looked at for places beyond the end. `reach`: the end of the last part.
+    private static func track(_ s: ByteSource, _ m: [UInt8], _ r: Range<Int>, fileEnd: UInt64, reach: inout (end: UInt64, isSure: Bool)) -> FileCheck.Verdict {
         let table = child(m, child(m, child(m, r, "mdia"), "minf"), "stbl")
         guard let table, let stsd = child(m, table, "stsd"), let stsz = child(m, table, "stsz"), let stsc = child(m, table, "stsc") else { return .outline }
         let wide = child(m, table, "co64"), places = wide ?? child(m, table, "stco")
@@ -488,6 +495,13 @@ enum ISOMedia {
         let codec = String(decoding: m[min(m.count, stsd.lowerBound + 12)..<min(m.count, stsd.lowerBound + 16)], as: UTF8.self)
         let parts = ["avc1", "avc3", "hvc1", "hev1"].contains(codec)
         let pictures = ["jpeg", "mjpa", "mjpb"].contains(codec)
+        // The lengths themselves are 4 bytes long, or fewer in small films. The first entry says it.
+        var prefix = 4
+        if parts, let entry = children(m, min(stsd.lowerBound + 8, stsd.upperBound)..<stsd.upperBound).first?.1, entry.count > 78 {
+            let boxes = entry.lowerBound + 78..<entry.upperBound
+            if let c = child(m, boxes, "avcC"), c.count > 4 { prefix = Int(m[c.lowerBound + 4] & 3) + 1 }
+            else if let c = child(m, boxes, "hvcC"), c.count > 21 { prefix = Int(m[c.lowerBound + 21] & 3) + 1 }
+        }
         let same = Int(m.be32(stsz.lowerBound + 4)), samples = Int(m.be32(stsz.lowerBound + 8)), chunks = Int(m.be32(places.lowerBound + 4)), runs = Int(m.be32(stsc.lowerBound + 4))
         guard samples > 0, chunks > 0 else { return .outline }              // a film in fragments has its tables elsewhere
         guard samples < 50_000_000, places.count >= 8 + chunks * (wide == nil ? 4 : 8), same > 0 || stsz.count >= 12 + samples * 4,
@@ -500,6 +514,7 @@ enum ISOMedia {
             if same > 0 {
                 // Sound without compression counts its samples in other units, so the size means little.
                 guard at <= fileEnd else { return .broken }
+                reach = (max(reach.end, min(fileEnd, at + UInt64(n * same))), false)
                 sample += n
                 continue
             }
@@ -507,6 +522,7 @@ enum ISOMedia {
             sample += n
             let total = sizes.reduce(0, +)
             guard at <= fileEnd, UInt64(total) <= fileEnd - at else { return .broken }
+            reach.end = max(reach.end, at + UInt64(total))
             guard parts || pictures, total > 0 else { continue }
             guard total < 256 << 20 else { return .broken }
             let w = s.window(offset: at, length: total)
@@ -521,10 +537,10 @@ enum ISOMedia {
                 }
                 var i = start
                 while i < start + size {
-                    guard i + 4 < start + size else { return .broken }
-                    let length = Int(w.bytes.be32(i))
-                    guard length > 0, length <= start + size - i - 4, w.bytes[i + 4] & 0x80 == 0 else { return .broken }
-                    i += 4 + length
+                    guard i + prefix < start + size else { return .broken }
+                    let length = Int(w.bytes.be(i, prefix))
+                    guard length > 0, length <= start + size - i - prefix, w.bytes[i + prefix] & 0x80 == 0 else { return .broken }
+                    i += prefix + length
                 }
                 start += size
             }

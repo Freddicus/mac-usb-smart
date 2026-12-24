@@ -221,7 +221,10 @@ import MacSmartRescue
     func goOn(with drive: DriveInfo, copy earlier: RescueCopy? = nil) {
         let before = phase
         guard !isBusy, link == nil || isDirect else { return }
+        // Read directly, the same files stay on screen, and so does what is left to save.
+        let unfinished = isDirect ? saved : nil
         begin()
+        saved = unfinished
         self.drive = drive
         candidate = nil
         Task {
@@ -307,12 +310,14 @@ import MacSmartRescue
 
     private func fill(_ link: DeviceLink) async {
         guard let source, !isClosed else { return hangUp() }
-        phase = .copying
         items = []
         visible = []
         selected = []
         summary = nil
         isLost = false
+        // While it was still getting ready.
+        if stopping { return pause(.stopped) }
+        phase = .copying
         started = Date()
         doneBefore = source.map.done.total
         progress = nil
@@ -339,6 +344,14 @@ import MacSmartRescue
             findDevice()
             if !stopped { tell?("The copy didn’t finish", name) }
         }
+    }
+
+    private func pause(_ why: Copier.Ending) {
+        phase = .paused(why)
+        stopping = false
+        hangUp()
+        onLink?(link != nil)
+        findDevice()
     }
 
     /// Looks for files in what there is of the copy.
@@ -410,7 +423,7 @@ import MacSmartRescue
             guard !isClosed else { return }
             switch moved {
             case .failure(let error):
-                self.source = try? DeviceCopy.open(old, live: link?.source)
+                self.source = try? DeviceCopy.open(old, live: isLost ? nil : link?.source, limit: source.limit)
                 trouble = .init(title: "The copy couldn’t be started", text: error.localizedDescription)
                 summary = nil
                 give(back: .gallery)
@@ -423,10 +436,8 @@ import MacSmartRescue
                 try? FileManager.default.removeItem(at: scratch)
                 copies.remember(url)
                 if let link, !isLost { await fill(link) } else {
-                    hangUp()
-                    phase = .paused(.gone)
-                    stopping = false
-                    findDevice()
+                    isLost = false
+                    pause(.gone)
                 }
             }
         }
@@ -573,11 +584,13 @@ import MacSmartRescue
             let worst: [RescueItem.State] = [.incomplete, .damaged, .notChecked, .complete]
             states[s.item] = worst.first { $0 == s.state || $0 == states[s.item] } ?? s.state
         }
+        // Of a recording, some clips may be saved and others not.
+        if let e = result.ended { states[e.item] = nil }
         for i in items.indices { if let s = states[items[i].id] { items[i].state = s } }
         if let rescue { summary?.unread = rescue.unread }
         summary?.cutRecordings += result.cut
-        let tried = Set(states.keys), failed = Set(result.failed.map(\.name))
-        saved = Saved(result: result, folder: folder, left: result.ended == nil ? [] : list.filter { !tried.contains($0.id) && !failed.contains($0.name) })
+        let tried = Set(states.keys), failed = Set(result.failed.map(\.item))
+        saved = Saved(result: result, folder: folder, left: result.ended == nil ? [] : list.filter { !tried.contains($0.id) && !failed.contains($0.id) })
         arrange()
         if isDirect { findDevice(mayGoOn: true) }
     }

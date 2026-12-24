@@ -31,6 +31,13 @@ enum FileType: String, CaseIterable {
         }
     }
 
+    /// Could a file with a name of this kind start like that? Some names are used for more than one.
+    func fits(_ start: FileType) -> Bool {
+        if family == start.family { return true }
+        let alike: [Set<Family>] = [[.zip, .ole], [.mp3, .aac]]
+        return alike.contains { $0.contains(family) && $0.contains(start.family) }
+    }
+
     private static let extensions: [String: FileType] = [
         "jpg": .jpeg, "jpeg": .jpeg, "jpe": .jpeg, "thm": .jpeg, "mpo": .jpeg, "png": .png, "gif": .gif, "bmp": .bmp, "webp": .webp,
         "tif": .tiff, "tiff": .tiff, "cr2": .tiff, "nef": .tiff, "nrw": .tiff, "arw": .tiff, "sr2": .tiff, "dng": .tiff, "pef": .tiff, "srw": .tiff,

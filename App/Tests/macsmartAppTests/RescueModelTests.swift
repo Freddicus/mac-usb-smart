@@ -49,10 +49,37 @@ private final class Card: ByteSource, @unchecked Sendable {
         for i in 0..<8 { let p = picture(UInt8(i)); b.replaceSubrange((i << 20) + 4096..<(i << 20) + 4096 + p.count, with: p) }
         return Card(b)
     }
+    /// The same pictures, in a FAT16 volume whose clusters are single sectors.
+    static func withNames() -> Card {
+        var b = [UInt8](repeating: 0, count: 8 << 20)
+        func put(_ at: Int, _ x: [UInt8]) { b.replaceSubrange(at..<at + x.count, with: x) }
+        func number(_ at: Int, _ v: Int) { b[at] = UInt8(v & 255); b[at + 1] = UInt8(v >> 8) }
+        put(0, [0xEB, 0x3C, 0x90])
+        // Sectors of 512 bytes, one before the table, one table, 512 lines in the root folder, 16,384 sectors, 64 for the table.
+        for (at, v) in [(11, 512), (14, 1), (17, 512), (19, 16384), (22, 64)] as [(Int, Int)] { number(at, v) }
+        b[13] = 1; b[16] = 1; b[21] = 0xF8
+        put(510, [0x55, 0xAA])
+        put(512, [0xF8, 0xFF, 0xFF, 0xFF])
+        for i in 0..<8 {
+            let p: [UInt8] = picture(UInt8(i))
+            let first: Int = start(i), last: Int = first + (p.count + 511) / 512 - 1
+            put((97 + first - 2) * 512, p)
+            for c in first..<last { number(512 + c * 2, c + 1) }
+            number(512 + last * 2, 0xFFFF)
+            let line: Int = 65 * 512 + i * 32
+            put(line, Array("IMG_000\(i)PNG ".utf8))
+            number(line + 26, first)
+            number(line + 28, p.count)
+        }
+        return Card(b)
+    }
+    static func start(_ i: Int) -> Int { 2 + i * 2000 }
+    /// Where the picture's bytes are.
+    static func place(_ i: Int) -> Range<UInt64> { let at = UInt64((97 + start(i) - 2) * 512); return at..<at + 3000 }
 }
 
 @MainActor private final class Bench: DeviceSource, DriveReader {
-    let card = Card.full()
+    let card: Card
     var state = HelperState.ready
     var reply: LinkReply?
     var links = 0, open = 0
@@ -63,7 +90,8 @@ private final class Card: ByteSource, @unchecked Sendable {
     let defaults: MemoryDefaults
     var model: AppModel!
 
-    init() {
+    init(_ card: Card = .full()) {
+        self.card = card
         folder = FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-bench-\(UUID().uuidString)")
         defaults = MemoryDefaults()
         let store = ReportStore(directory: folder.appendingPathComponent("Reports"))
@@ -274,6 +302,57 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     b.replug(as: 6)
     await b.until { !b.rescue.isLost && b.rescue.summary?.unfinished == false }
     #expect(b.rescue.items.count == 8)
+}
+
+@MainActor @Test func theRestCanBeSavedWhenTheCardIsBack() async throws {
+    let b = Bench(.withNames())
+    b.begin(copy: false)
+    await b.until { b.rescue.summary != nil }
+    #expect(b.rescue.items.count == 8 && b.rescue.items.allSatisfy { $0.state == .notRead })
+    b.card.set(fatal: Card.place(3))
+    let to = try b.target()
+    b.rescue.save(b.rescue.items, to: to)
+    await b.until { b.rescue.saved != nil && b.rescue.isLost }
+    let left = try #require(b.rescue.saved?.left)
+    #expect(left.map(\.name) == (3..<8).map { "IMG_000\($0).PNG" })
+    b.card.set()
+    b.replug(as: 6)
+    await b.until { !b.rescue.isLost && b.rescue.phase == .gallery }
+    // It remembers what it didn't get to.
+    #expect(b.rescue.saved?.left.map(\.id) == left.map(\.id))
+    b.rescue.save(left, to: to)
+    await b.until { b.rescue.saved?.result.ended == nil && b.rescue.saved != nil }
+    #expect(files(to).count == 8 && b.rescue.items.allSatisfy { $0.state == .complete })
+}
+
+@MainActor @Test func stopWorksWhileACopyIsStillBeingPrepared() async throws {
+    let b = Bench()
+    b.begin(copy: false)
+    await b.until { b.rescue.summary != nil }
+    let reads = b.card.count
+    b.rescue.makeCopy(in: b.folder.appendingPathComponent("Elsewhere"))
+    #expect(b.rescue.phase == .connecting)
+    b.rescue.stop()
+    await b.until { b.rescue.phase == .paused(.stopped) }
+    await b.until { b.open == 0 }
+    #expect(b.card.count == reads && !b.model.isBusy && !b.rescue.stopping)
+    // And from there it goes on.
+    b.rescue.goOn(with: try #require(b.rescue.candidate).drive)
+    await b.until { b.rescue.phase == .gallery && b.rescue.summary != nil }
+    #expect(b.rescue.items.count == 8)
+}
+
+@MainActor @Test func aCopyOfWhatWasReadCanBeMadeAfterTheCardIsGone() async throws {
+    let b = Bench()
+    b.card.set(fatal: (5 << 20)..<(6 << 20))
+    b.begin(copy: false)
+    await b.until { b.rescue.summary != nil }
+    b.rescue.searchEverything()
+    await b.until { b.rescue.isLost && b.rescue.summary != nil }
+    b.rescue.makeCopy(in: b.folder.appendingPathComponent("Elsewhere"))
+    await b.until { b.rescue.phase == .paused(.gone) }
+    // Nothing holds the helper any more, and the pictures can be shown.
+    #expect(!b.model.isBusy && !b.rescue.isLost)
 }
 
 @MainActor @Test func aRefusalLeadsBackToTheChoice() async {
