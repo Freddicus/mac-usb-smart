@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   publish:
+    if: github.event.repository.has_pages      # skipped until Pages is turned on in the repository's settings
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
