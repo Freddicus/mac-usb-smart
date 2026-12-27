@@ -35,6 +35,12 @@ public struct DriveInfo: Equatable, Sendable, Identifiable {
     public let capacity: UInt64
     /// Its mounted volumes, including those of a set it belongs to.
     public let mounts: [MountedVolume]
+    /// The BSD names of those.
+    public let mountedDisks: Set<String>
+    /// Those that macOS could mount, but hasn't.
+    public let waiting: [WaitingVolume]
+    /// "Linux", if the partition table says so.
+    public let partitionFormat: String?
     public var volumes: [String] { mounts.map(\.name) }
     public let inRAIDSet: Bool
     /// How many other connected drives are in the same set.
@@ -68,7 +74,9 @@ public struct DriveGroup: Equatable, Sendable, Identifiable {
 
 public enum DriveList {
     /// `mounted`: volumes by BSD name.
-    public static func groups(adapters: [AdapterInfo], mounted: [String: MountedVolume]) -> [DriveGroup] {
+    public static func groups(adapters: [AdapterInfo], mounted: [String: MountedVolume], waiting: [String: WaitingVolume] = [:]) -> [DriveGroup] {
+        func up(_ disks: [DiskInfo]) -> Set<String> { Set(disks.map(\.bsdName)).intersection(mounted.keys) }
+        func ready(_ disks: [DiskInfo]) -> [WaitingVolume] { disks.filter { $0.isForPeople && mounted[$0.bsdName] == nil }.compactMap { waiting[$0.bsdName] } }
         let present = adapters.filter { a in a.disks.contains { $0.isWhole && !$0.isVirtual } }
         var order: [String] = []
         var members: [String: [DriveInfo]] = [:]
@@ -90,9 +98,9 @@ public enum DriveList {
                 let name = a.product.trimmingCharacters(in: " ")
                 let drive = DriveInfo(
                     id: id, kind: a.kind, disk: whole.bsdName, location: location,
-                    key: (a.card?.key).map { $0 + "@\(whole.sizeBytes)" } ?? key(parts, mounted, size: whole.sizeBytes),
+                    key: (a.card?.key).map { $0 + "@\(whole.sizeBytes)" } ?? key(parts, mounted, waiting, size: whole.sizeBytes),
                     adapter: name, usbID: DriveList.hex4(a.vendorID) + ":" + DriveList.hex4(a.productID),
-                    capacity: whole.sizeBytes, mounts: mounts, inRAIDSet: false, partners: 0, drivesInAdapter: 1,
+                    capacity: whole.sizeBytes, mounts: mounts, mountedDisks: up(parts), waiting: ready(parts), partitionFormat: parts.contains(where: \.isLinux) ? "Linux" : nil, inRAIDSet: false, partners: 0, drivesInAdapter: 1,
                     title: a.kind == .card ? "Card in \(name)" : a.name, card: a.card, linkSpeed: a.linkSpeed,
                     errors: builtIn ? nil : whole.errors, name: a.name, serial: a.mediumSerial)
                 let group = "disk-\(id)"
@@ -102,7 +110,8 @@ public enum DriveList {
         }
         for a in present where a.kind == .drive {
             let physical = a.disks.filter { !$0.isVirtual }
-            let whole = a.wholeDisks                     // the first one is the one that gets read
+            let whole = a.wholeDisks                     // the first one is the one that gets read, and rescued
+            let first = whole.count < 2 ? a.disks : a.disks.filter { a.has(volume: $0.bsdName, on: whole[0]) }
             var mounts: [MountedVolume] = []
             for d in a.disks { if let v = mounted[d.bsdName], !mounts.contains(v) { mounts.append(v) } }
             let size = whole.first?.sizeBytes ?? 0
@@ -111,9 +120,9 @@ public enum DriveList {
             let location = UInt32(truncatingIfNeeded: a.locationID)
             let drive = DriveInfo(
                 id: UInt64(location), kind: .drive, disk: whole.first?.bsdName ?? "", location: location,
-                key: key(physical, mounted, size: size),
+                key: key(physical, mounted, waiting, size: size),
                 adapter: name, usbID: DriveList.hex4(a.vendorID) + ":" + DriveList.hex4(a.productID),
-                capacity: size, mounts: mounts,
+                capacity: size, mounts: mounts, mountedDisks: up(a.disks), waiting: ready(first), partitionFormat: first.contains(where: \.isLinux) ? "Linux" : nil,
                 // The same drives that the command refuses without --allow-raid-member.
                 inRAIDSet: !a.raidSets.isEmpty || !a.raidMembers.isEmpty || a.disks.contains(where: \.isRAIDSlice),
                 partners: present.filter { $0.locationID != a.locationID && !$0.raidSets.isDisjoint(with: a.raidSets) }.count,
@@ -146,9 +155,11 @@ public enum DriveList {
         return x.size == y.size && !x.ids.isDisjoint(with: y.ids)
     }
 
-    private static func key(_ physical: [DiskInfo], _ mounted: [String: MountedVolume], size: UInt64) -> String? {
+    private static func key(_ physical: [DiskInfo], _ mounted: [String: MountedVolume], _ waiting: [String: WaitingVolume], size: UInt64) -> String? {
         var uuids = physical.filter { !$0.isWhole && !$0.isVirtual }.compactMap(\.uuid).sorted()
         if uuids.isEmpty { uuids = physical.compactMap { mounted[$0.bsdName]?.uuid }.sorted() }
+        // With nothing mounted, it's still known by what macOS could mount.
+        if uuids.isEmpty { uuids = physical.filter(\.isForPeople).compactMap { waiting[$0.bsdName]?.uuid }.sorted() }
         return uuids.isEmpty ? nil : uuids.joined(separator: "+") + "@\(size)"
     }
 

@@ -115,6 +115,8 @@ public struct DiskInfo: Equatable, Sendable {
     public let uuid: String?
     /// A Time Machine volume (APFS). macOS keeps apps out of those unless they have Full Disk Access.
     public let isBackup: Bool
+    /// An APFS volume that macOS keeps for itself on a disk that it can start from, like Preboot or Recovery.
+    public let isSystemPart: Bool
     /// The device says that its medium can be taken out. Flash drives say it too.
     public let isRemovable: Bool
     public let isWritable: Bool
@@ -125,7 +127,7 @@ public struct DiskInfo: Equatable, Sendable {
     public let unit: Int
 
     public init(bsdName: String, content: String, isWhole: Bool, isVirtual: Bool, sizeBytes: UInt64 = 0, uuid: String? = nil,
-                isBackup: Bool = false, isRemovable: Bool = false, isWritable: Bool = true, errors: UInt64 = 0, unit: Int = 0) {
+                isBackup: Bool = false, isSystemPart: Bool = false, isRemovable: Bool = false, isWritable: Bool = true, errors: UInt64 = 0, unit: Int = 0) {
         self.bsdName = bsdName
         self.content = content
         self.isWhole = isWhole
@@ -133,6 +135,7 @@ public struct DiskInfo: Equatable, Sendable {
         self.sizeBytes = sizeBytes
         self.uuid = uuid
         self.isBackup = isBackup
+        self.isSystemPart = isSystemPart
         self.isRemovable = isRemovable
         self.isWritable = isWritable
         self.errors = errors
@@ -155,13 +158,16 @@ public func disks(under entry: io_registry_entry_t) -> [DiskInfo] {
     var out: [DiskInfo] = []
     forEachDescendant(of: entry) { e in
         guard let bsd = registryProperty(e, "BSD Name") as? String, bsd.hasPrefix("disk") else { return }
+        let roles = registryProperty(e, "Role") as? [String] ?? []
         out.append(DiskInfo(bsdName: bsd,
                             content: registryProperty(e, "Content") as? String ?? "",
                             isWhole: registryProperty(e, "Whole") as? Bool ?? false,
                             isVirtual: hasAncestor(e, below: entry) { $0.hasPrefix("AppleRAID") || $0.hasPrefix("AppleAPFS") || $0.hasPrefix("CoreStorage") },
                             sizeBytes: (registryProperty(e, "Size") as? NSNumber)?.uint64Value ?? 0,
                             uuid: registryProperty(e, "UUID") as? String,
-                            isBackup: (registryProperty(e, "Role") as? [String])?.contains("Backup") ?? false,
+                            isBackup: roles.contains("Backup"),
+                            // The others are for people: none, Data, Backup, and System, which is the disk's own name.
+                            isSystemPart: !roles.isEmpty && Set(roles).isDisjoint(with: ["Data", "Backup", "System", "User"]),
                             isRemovable: registryProperty(e, "Removable") as? Bool ?? false,
                             isWritable: registryProperty(e, "Writable") as? Bool ?? true,
                             errors: ioErrors(above: e),

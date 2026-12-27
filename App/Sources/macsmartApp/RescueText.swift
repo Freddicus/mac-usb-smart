@@ -15,6 +15,9 @@ struct RescueNotice: Identifiable, Equatable {
 }
 
 enum RescueText {
+    /// Beside every way to go on after macOS mounted the device, or tried to.
+    static let mayHaveChanged = "macOS mounted it, or tried to, since macsmart last read it, and may have written to it. If you go on, the old and the new part may not fit together."
+
     static func files(_ n: Int) -> String { "\(n.formatted()) file\(n == 1 ? "" : "s")" }
 
     /// "957 photos, 2 videos and 276 other files"

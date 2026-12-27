@@ -49,12 +49,14 @@ private extension DriveReport {
 /// "settings" is the Settings window, with the usual choices.
 /// Getting files off a card: offer, choice, copying, gone, keeps, gallery, list, saved, direct, again. They need MACSMART_IMAGE, a
 /// made-up card from Scripts/demo-card.swift, and go through the same code as a real one.
+/// Not mounted: unmounted, mounting, refused, locked, linux.
 /// "unreadable" is a drive with a healthy report that a check couldn't read all of.
 @MainActor final class Demo: DeviceSource, DriveReader {
     let screen: String
     let fixtures: URL
     private static var settings: NSWindow?
     private static let rescues = ["offer", "choice", "copying", "gone", "keeps", "gallery", "list", "saved", "direct", "again"]
+    private static let unmounted = ["unmounted", "mounting", "refused", "locked", "linux"]
     private var isRescue: Bool { Demo.rescues.contains(screen) }
     private var image: URL { URL(fileURLWithPath: ProcessInfo.processInfo.environment["MACSMART_IMAGE"] ?? "") }
     /// The gallery is about what is on the image, and the other screens about a card as people have them.
@@ -62,7 +64,7 @@ private extension DriveReport {
         guard !["offer", "choice", "copying", "gone", "keeps"].contains(screen), let size = try? FileManager.default.attributesOfItem(atPath: image.path)[.size] as? UInt64 else { return 7_948_206_080 }
         return size
     }
-    private var hasMedia: Bool { isRescue || ["stick", "card", "reader", "checking", "checkingcard", "checked", "damaged"].contains(screen) }
+    private var hasMedia: Bool { isRescue || Demo.unmounted.contains(screen) || ["stick", "card", "reader", "checking", "checkingcard", "checked", "damaged"].contains(screen) }
     var state: HelperState { screen == "approval" ? .needsApproval : screen == "unread" ? .notInstalled : .ready }
 
     static func fromEnvironment() -> Demo? {
@@ -155,6 +157,7 @@ private extension DriveReport {
             model.selection = .drive(drive.id)
             if screen.hasPrefix("checking") { model.start(.check, on: drive) }
             if isRescue, screen != "offer" { rescue(drive, model) }
+            if ["mounting", "refused", "locked"].contains(screen) { model.startMount(drive) }
         }
         if let look = ProcessInfo.processInfo.environment["MACSMART_LOOK"] {
             DispatchQueue.main.async { NSApp.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua) }
@@ -172,6 +175,8 @@ private extension DriveReport {
             }
         }
         if let path = ProcessInfo.processInfo.environment["MACSMART_PICTURE"] {
+            // It must not take the keyboard from whoever is working on this Mac.
+            if ProcessInfo.processInfo.environment["MACSMART_FRONT"] == nil { DispatchQueue.main.async { NSApp.setActivationPolicy(.prohibited) } }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { Demo.resize() }
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { Demo.savePicture(to: path); exit(0) }
         }
@@ -234,9 +239,12 @@ private extension DriveReport {
         }
     }
 
+    /// Without the focus, `canBecomeMain` says no.
+    private static var window: NSWindow? { NSApp.windows.first { $0.styleMask.contains(.titled) } }
+
     private static func resize() {
         let size = (ProcessInfo.processInfo.environment["MACSMART_SIZE"] ?? "1120x780").split(separator: "x").compactMap { Double($0) }
-        guard size.count == 2, let window = NSApp.windows.first(where: { $0.canBecomeMain }) else { return }
+        guard size.count == 2, let window else { return }
         window.setFrame(NSRect(x: 100, y: 100, width: size[0], height: size[1]), display: true)
         if ProcessInfo.processInfo.environment["MACSMART_FRONT"] != nil {
             NSApp.activate(ignoringOtherApps: true)
@@ -246,7 +254,7 @@ private extension DriveReport {
 
     /// The window draws itself, so there is no need for the screen. A sheet is drawn in its place.
     private static func savePicture(to path: String) {
-        guard let window = settings ?? NSApp.windows.first(where: { $0.canBecomeMain }) else { return }
+        guard let window = settings ?? window else { return }
         guard let view = (window.attachedSheet ?? window).contentView?.superview,
               let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: picture)
@@ -265,7 +273,7 @@ private extension DriveReport {
         if hasMedia {
             func disks(_ n: Int, _ size: UInt64, errors: UInt64 = 0) -> [DiskInfo] {
                 [DiskInfo(bsdName: "disk\(n)", content: "", isWhole: true, isVirtual: false, sizeBytes: size, errors: errors),
-                 DiskInfo(bsdName: "disk\(n)s1", content: "", isWhole: false, isVirtual: false, uuid: "M\(n)")]
+                 DiskInfo(bsdName: "disk\(n)s1", content: screen == "linux" && n == 6 ? "Linux" : "", isWhole: false, isVirtual: false, uuid: "M\(n)")]
             }
             let card = CardInfo(makerID: 3, product: "EXMPL", type: "SDXC", made: "2021-04", serial: 1, speedClass: 10, speedMode: "UHS: SDR104", locked: true)
             let media = [
@@ -275,11 +283,17 @@ private extension DriveReport {
                             disks: disks(6, 64_160_000_000, errors: screen == "damaged" ? 7 : 0), kind: .flashDrive, vendor: "Example", linkSpeed: 5_000_000_000),
                 AdapterInfo(product: "USB 3.0 Card Reader", vendorID: 0x1234, productID: 0x9abc, serial: "", locationID: 7, disks: disks(7, isRescue ? cardSize : 31_400_000_000), kind: .card, linkSpeed: 5_000_000_000),
             ]
-            return DriveList.groups(adapters: media, mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/"), "disk5s1": MountedVolume(name: "CAMERA", path: "/"), "disk6s1": MountedVolume(name: "Travel", path: "/")])
+            return DriveList.groups(adapters: media, mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/"), "disk5s1": MountedVolume(name: "CAMERA", path: "/")]
+                .merging(Demo.unmounted.contains(screen) ? [:] : ["disk6s1": MountedVolume(name: "Travel", path: "/")]) { $1 },
+                waiting: Demo.unmounted.contains(screen) && screen != "linux" ? ["disk6s1": WaitingVolume(disk: "disk6s1", kind: screen == "locked" ? "apfs" : "exfat", name: "Travel", isEncrypted: screen == "locked")] : [:])
         }
         return DriveList.groups(adapters: [adapter(1, screen == "failing" ? 1_000_204_886_016 : 256_060_514_304, "A"), adapter(2, 480_103_981_056, "B")], mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/")])
     }
     func watch(_ changed: @escaping @MainActor () -> Void) {}
+    func mount(_ disk: String) async -> UInt32? {
+        if screen == "mounting" { try? await Task.sleep(nanoseconds: 3_600_000_000_000) }
+        return screen == "locked" ? 0xC04D : 0xD001
+    }
     func install() async throws {}
     func remove() async throws {}
     func openApprovalSettings() {}

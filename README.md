@@ -140,6 +140,7 @@ The app lists every drive in a USB adapter, every flash drive and every memory c
 - **It keeps your reports,** in `~/Library/Application Support/macsmart/Reports` unless you choose another folder in Settings, so it knows a drive again when you plug it back in, in any adapter. (A drive without partitions or a mounted volume has to be read again first.) Each one is a folder that `macsmart show` can read too. macsmart doesn't send them anywhere. Settings (Command-comma) can also clear them, which moves them to the Trash.
 - **Attribute names** come from smartmontools here too, if you have it: `brew install smartmontools`. In Settings you can choose another `drivedb.h`, or generic names only.
 - **Drives with a mounted volume** can be opened in Finder from the toolbar, the Drive menu, or by right-clicking them in the sidebar.
+- **What isn't mounted can be mounted** with one click, if macOS knows its file system. It is a normal mount, as in Disk Utility, so macOS may write to the drive. This is the only thing in macsmart that can lead to that, and it only happens when you click **Mount**. If macOS refuses, or doesn't know the file system, the rescue is the next step.
 - **A rescue shows what it found** as pictures or as a list, with a preview when you double-click one, and you choose what to save. It keeps its copy until you throw it away: when you close the rescue it asks, and Settings lists the copies. **File > Rescue Files from a Disk Image…** opens a copy, or any other raw image of a disk. You can also drop one on the window. Several rescues can be open at once, but only one of them reads a device at a time. **Start Over…** on a card's page begins a new one, and keeps or closes the one that is open.
 - **It tells you when a check, self-test or rescue is over,** with a notification, if you're in another app by then. macOS asks for your permission the first time. Settings can turn it off.
 - **The command has no settings.** Under `sudo` it would find root's instead of yours. Its flags do the same: `--drivedb`, `--no-drivedb` and `--dump`.
@@ -422,6 +423,7 @@ Ideas, roughly in order. Nothing here writes to a drive; that stays a hard rule.
 
 - **Error log.** A read-only log page, so it fits the rules.
 - **More bridges.** ASMedia, JMicron and Realtek SATA bridges, and the USB 2 (Bulk-Only) path, need testing on real hardware. Results go in the table above.
+- **Rescue from Linux file systems.** Files with their names and folders from ext4 first, which most Linux computers and many Raspberry Pi cards use, and maybe Btrfs and XFS later. As with FAT and exFAT, macsmart would read them itself: the tools that Homebrew has for this are GPL, need Linux, or can write.
 - **NVMe in USB enclosures.** Realtek RTL9210 and JMicron JMS583 bridges pass NVMe health data through vendor commands. It's a bigger piece of work.
 - **Watching.** A `launchd` job that checks drives on a schedule and notifies when a verdict gets worse.
 

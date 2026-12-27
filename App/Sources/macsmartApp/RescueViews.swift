@@ -6,7 +6,7 @@ import MacSmartCore
 import MacSmartRescue
 import SwiftUI
 
-/// On the page of a device that isn't mounted.
+/// On the page of a device that isn't mounted: mount it if macOS knows its file system, or look for its files.
 struct RescueSection: View {
     @EnvironmentObject private var model: AppModel
     let drive: DriveInfo
@@ -15,28 +15,87 @@ struct RescueSection: View {
 
     var body: some View {
         if model.canRescue(drive) {
-            let title = "macOS hasn’t opened this \(drive.kind.noun)"
-            let text = "If macOS can’t read it, its files may still be there. macsmart can look for them, and changes nothing on it."
+            let page = UnmountedText(drive: drive, refusal: model.refused[drive.id], isMounting: model.mounting == drive.id)
             if isHeadline {
-                Headline(condition: .unread, symbol: "questionmark.folder", title: title, text: text)
-                details
+                Headline(condition: page.isMounting ? .busy : .unread, symbol: page.isMounting ? nil : page.symbol, title: page.title, text: page.text)
+                details(page)
             } else {
-                Section(title: title) {
-                    Paragraph(text)
-                    details.padding(.top, 4)
+                Section(title: page.title) {
+                    Paragraph(page.text)
+                    details(page).padding(.top, 4)
                 }
             }
         }
     }
 
-    private var details: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let open = model.openRescue(of: drive) {
-                OpenRescueButtons(rescue: open, drive: drive)
-            } else {
-                Button("Rescue Files…") { model.startRescue(drive) }.buttonStyle(ActionButton()).disabled(model.job != nil || model.removingHelper)
+    @ViewBuilder private func details(_ page: UnmountedText) -> some View {
+        if !page.isMounting {
+            VStack(alignment: .leading, spacing: 10) {
+                // A failing one shouldn't be written to before its files are safe.
+                let first = page.mountsFirst && !model.isWorn(drive)
+                HStack(spacing: 12) {
+                    if let open = model.openRescue(of: drive) {
+                        OpenRescueButtons(rescue: open, drive: drive)
+                        if page.canMount { mount(page).controlSize(.large) }
+                    } else if first {
+                        mount(page).buttonStyle(ActionButton())
+                        if page.refusal?.isLocked != true { rescue.controlSize(.large) }
+                    } else {
+                        rescue.buttonStyle(ActionButton())
+                        if page.canMount { mount(page).controlSize(.large) }
+                    }
+                }
+                ForEach(page.notes, id: \.self) { Text($0).foregroundStyle(Theme.secondary).frame(maxWidth: 640, alignment: .leading) }
             }
-            Text("If macOS offers to initialize it, choose Ignore. Initializing erases it.").foregroundStyle(Theme.secondary)
+        }
+    }
+
+    private var rescue: some View {
+        Button("Rescue Files…") { model.startRescue(drive) }.disabled(model.job != nil || model.mounting != nil || model.removingHelper)
+    }
+
+    private func mount(_ page: UnmountedText) -> some View {
+        Button(page.refusal == nil ? "Mount" : "Try Again") { model.startMount(drive) }.disabled(!model.canMount(drive))
+    }
+}
+
+/// What to say about a device that isn't mounted.
+struct UnmountedText: Equatable {
+    let title, text: String
+    let symbol: String
+    var notes: [String] = []
+    let refusal: MountText.Refusal?
+    let isMounting, canMount: Bool
+    /// Otherwise a rescue is what to do first.
+    var mountsFirst: Bool { canMount && refusal?.mayBeDamaged != true }
+
+    init(drive: DriveInfo, refusal: MountText.Refusal?, isMounting: Bool) {
+        let noun = drive.kind.noun
+        let neverErase = "If macOS offers to initialize it, choose Ignore. Initializing erases it."
+        self.refusal = refusal
+        self.isMounting = isMounting
+        canMount = !drive.waiting.isEmpty
+        if isMounting {
+            title = "macOS is mounting this \(noun)"
+            text = "macOS may check the \(noun) first, and that can take minutes on a big one."
+            symbol = "externaldrive"
+        } else if let refusal {
+            title = refusal.title
+            text = refusal.text
+            symbol = refusal.mayBeDamaged ? "questionmark.folder" : "externaldrive"
+            if refusal.mayBeDamaged { notes = [neverErase] }
+        } else if canMount {
+            title = "This \(noun) isn’t mounted"
+            text = MountText.waiting(drive.waiting)
+            symbol = "externaldrive"
+            notes = ["If you’ve just plugged it in, macOS may still be checking it.",
+                     "Mounting lets macOS write to it. If it may be failing, or holds the only copy of something, choose Rescue Files first."]
+        } else {
+            title = "macOS hasn’t opened this \(noun)"
+            text = drive.partitionFormat.map { "It has a \($0) partition, which macOS can’t read. Nothing has to be wrong with the \(noun). macsmart can look for photos, videos and other files on it by their content, and changes nothing." }
+                ?? "If macOS can’t read it, its files may still be there. macsmart can look for them, and changes nothing on it."
+            symbol = "questionmark.folder"
+            notes = [neverErase]
         }
     }
 }
@@ -53,7 +112,7 @@ private struct OpenRescueButtons: View {
             Button("Show the Open Rescue") { model.startRescue(drive) }.buttonStyle(ActionButton())
             Button("Start Over…") { asks = true }.controlSize(.large)
                 .help(rescue.isBusy ? "The open rescue is still working. Stop it first." : "Start a new rescue of this \(rescue.noun)")
-                .disabled(rescue.isBusy || model.job != nil || model.removingHelper)
+                .disabled(rescue.isBusy || model.job != nil || model.mounting != nil || model.removingHelper)
         }
         .confirmationDialog(rescue.isDirect ? "Close the open rescue and start over?" : "Keep the open rescue?", isPresented: $asks) {
             if rescue.isDirect {
@@ -283,6 +342,10 @@ struct PausedView: View {
         let map = rescue.map, area = why == .gone ? RescueText.keepsDroppingOut(map, noun: rescue.noun, tryingAgain: rescue.tryingAgain) : nil, done = map.map { $0.size == 0 ? 0 : min(99, Int($0.done.total * 100 / $0.size)) } ?? 0
         Headline(condition: .unread, symbol: why == .stopped ? "pause.circle" : "exclamationmark.triangle.fill", title: area?.title ?? title, text: area?.text ?? text)
         if let trouble = rescue.trouble { TroubleNote(trouble: trouble) }
+        if rescue.mayHaveChanged {
+            let how = rescue.candidate == nil ? " To go on, connect it and unmount it in Disk Utility." : ""
+            TroubleNote(trouble: .init(title: "macOS may have changed the \(rescue.noun)", text: RescueText.mayHaveChanged + how))
+        }
         VStack(alignment: .leading, spacing: 7) {
             Text("**\(done)%** copied, \(ReportText.size(map?.done.total ?? 0)) of \(ReportText.size(rescue.size))")
             CellGauge(percent: done, meaning: "Copied so far")
@@ -328,6 +391,7 @@ struct PausedView: View {
     private var text: String {
         switch why {
         case .gone where rescue.isSetAside: "There is a newer rescue of this \(rescue.noun), so this one doesn’t go on by itself. What was copied is kept."
+        case .gone where rescue.mayHaveChanged: "What was copied is kept."
         case .gone: "Unplug it, wait ten seconds and plug it back in. macsmart goes on where it stopped."
         case .noSpace: "What was copied is kept. Make some room, then go on."
         case .tooLarge: "Disks formatted as FAT32 stop at 4 GB. Close this rescue and start again with a copy in another place."

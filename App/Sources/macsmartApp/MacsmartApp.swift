@@ -64,6 +64,7 @@ struct DriveCommands: View {
             .keyboardShortcut("k").disabled(drive == nil)
         Button("Run Short Test") { drive.map { model.start(.shortTest, on: $0) } }.disabled(drive?.kind != .drive)
         Button("Run Extended Test…") { model.confirmingExtendedTest = true }.disabled(drive?.kind != .drive)
+        Button("Mount") { model.selectedDrive.map(model.startMount) }.disabled(!model.canMount(model.selectedDrive))
         Button("Rescue Files…") { drive.map(model.startRescue) }.disabled(!model.canRescue(drive))
         Divider()
         let rescue = model.selectedRescue
@@ -123,6 +124,11 @@ struct MainWindow: View {
             Button("Run Extended Test") { model.start(.extendedTest, on: drive) }
         } message: { drive in
             Text("It reads the whole drive, which can take hours on a big one. \(drive.volumeList ?? "The drive") stays offline until it ends. You can stop it at any time.")
+        }
+        .confirmationDialog("Mount it before its rescue is finished?", isPresented: $model.confirmingMount, presenting: model.selectedDrive) { drive in
+            Button("Mount") { Task { await model.mount(drive) } }
+        } message: { drive in
+            Text("macOS may write to the \(drive.kind.noun) while it’s mounted. If you go on with the rescue after that, its two parts may not fit together.")
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in model.refresh() }
         .opensMainWindow(model)

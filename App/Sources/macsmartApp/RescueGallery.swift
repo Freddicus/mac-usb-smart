@@ -23,11 +23,22 @@ struct GalleryView: View {
             SaveBar(rescue: rescue)
         }
         .quickLookPreview($rescue.looking)
-        .confirmationDialog("Is this the same \(rescue.noun)?", isPresented: $rescue.asksWhetherSame) {
-            Button("It’s the Same, Go On") { rescue.itIsTheSame() }
+        .confirmationDialog(isUnsure ? "Is this the same \(rescue.noun)?" : "Go on, although the \(rescue.noun) may have changed?", isPresented: $rescue.asksWhetherSame) {
+            Button(isUnsure ? "It’s the Same, Go On" : "Go On") { rescue.itIsTheSame() }
         } message: {
-            Text((rescue.candidate.map { "\($0.drive.title), \($0.drive.size), is connected. It" } ?? "It") + " has no serial number, so macsmart can’t tell. If it’s another one, its data would get mixed in with this.")
+            Text(question)
         }
+    }
+
+    private var isUnsure: Bool { rescue.candidate?.isCertain != true }
+    private var question: String {
+        var parts: [String] = []
+        if isUnsure {
+            let what = rescue.candidate.map { "\($0.drive.title), \($0.drive.size), is connected. It" } ?? "It"
+            parts.append(what + " has no serial number, so macsmart can’t tell. If it’s another one, its data would get mixed in with this.")
+        }
+        if rescue.mayHaveChanged { parts.append(RescueText.mayHaveChanged) }
+        return parts.joined(separator: " ")
     }
 
     @ViewBuilder private var files: some View {

@@ -49,13 +49,22 @@ import SwiftUI
     /// Then no waiting rescue may go on, just because another one was closed.
     var isQuitting = false
     /// Nothing else can be read now.
-    var isBusy: Bool { job != nil || reading != nil || removingHelper }
+    var isBusy: Bool { job != nil || reading != nil || removingHelper || mounting != nil }
+    /// The device that macOS is mounting for us.
+    @Published private(set) var mounting: UInt64?
+    /// Tells a mount from one that nobody waits for any more.
+    private var mountID = UUID()
+    /// Devices that macOS wouldn't mount, until they leave, come up or are tried again.
+    @Published private(set) var refused: [UInt64: MountText.Refusal] = [:]
+    /// Volumes that didn't come up with the rest of their device, and what `troubles` says about them.
+    private var missing: [UInt64: (disks: Set<String>, trouble: Trouble)] = [:]
     /// When each device was first seen. macOS needs a moment to mount what has just been plugged in.
     private var seen: [UInt64: Date] = [:]
     var mountTime: TimeInterval = 6
     /// The report whose readings are open. It stays open when the drive is unplugged.
     @Published var readings: SavedReport?
     @Published var confirmingExtendedTest = false
+    @Published var confirmingMount = false
     /// Reports from this session, by where the drive is plugged in; gone when it's unplugged. For drives
     /// that have no key, or the same one as another.
     private var here: [UInt64: SavedReport] = [:]
@@ -106,11 +115,12 @@ import SwiftUI
     }
 
     func latest(_ drive: DriveInfo) -> SavedReport? {
-        guard let key = drive.key, drives.filter({ $0.key == key }).count == 1 else {
+        // Which volumes are in a key can differ from one time to the next.
+        guard drive.key != nil, drives.filter({ related($0.key, drive) }).count == 1 else {
             // Not if another drive is in that place now.
-            return here[drive.id].flatMap { $0.driveKey == nil || drive.key == nil || $0.driveKey == drive.key ? $0 : nil }
+            return here[drive.id].flatMap { $0.driveKey == nil || drive.key == nil || related($0.driveKey, drive) ? $0 : nil }
         }
-        return saved.first { $0.driveKey == key }
+        return saved.first { related($0.driveKey, drive) }
     }
 
     var selectedReport: SavedReport? {
@@ -123,24 +133,27 @@ import SwiftUI
 
     var readingCount: Int { selectedReport.map { $0.report.attributes.count + $0.report.statistics.count } ?? 0 }
 
+    private func related(_ key: String?, _ drive: DriveInfo) -> Bool {
+        key.flatMap { k in drive.key.map { DriveList.sameDevice(k, $0) } } ?? false
+    }
+
     /// The last report of each drive that isn't connected, and anything the user opened.
     var absent: [SavedReport] {
         // Without a key, a report still says which drive it is about. That doesn't help to know the drive
         // again before it's read, but it keeps the list to one line per drive.
         func name(_ r: SavedReport) -> String { r.driveKey ?? r.report.drive.map { $0.model + " " + $0.serial } ?? r.folder.path }
         var seen = Set(drives.compactMap(\.key) + drives.compactMap(latest).map(name))
-        let past = saved.filter { seen.insert(name($0)).inserted }
+        let past = saved.filter { r in !drives.contains { related(r.driveKey, $0) } && seen.insert(name(r)).inserted }
         return opened + past
     }
 
     /// The last time all of it was read.
     func check(_ drive: DriveInfo) -> SavedCheck? {
-        func related(_ key: String?) -> Bool { key.flatMap { k in drive.key.map { DriveList.sameDevice(k, $0) } } ?? false }
         // Not if another device is in that place now.
         let mine = checksHere[drive.id].flatMap {
-            $0.report.device.capacityBytes == drive.capacity && ($0.driveKey == nil || drive.key == nil || related($0.driveKey)) ? $0 : nil
+            $0.report.device.capacityBytes == drive.capacity && ($0.driveKey == nil || drive.key == nil || related($0.driveKey, drive)) ? $0 : nil
         }
-        guard drives.filter({ related($0.key) }).count == 1, let kept = checks.first(where: { related($0.driveKey) }) else { return mine }
+        guard drives.filter({ related($0.key, drive) }).count == 1, let kept = checks.first(where: { related($0.driveKey, drive) }) else { return mine }
         return mine.map { $0.date > kept.date ? $0 : kept } ?? kept
     }
 
@@ -218,9 +231,18 @@ import SwiftUI
         if !unknown.isEmpty {
             Task { [weak self, mountTime] in
                 try? await Task.sleep(nanoseconds: UInt64(mountTime * 1e9) + 1_000_000)
-                self?.objectWillChange.send()
+                self?.refresh()              // by now macOS knows more about it
             }
         }
+        // It can take minutes to answer, also after the device was pulled out.
+        if let m = mounting, !present.contains(m) { mounting = nil }
+        for (id, m) in missing {
+            let drive = now.flatMap(\.drives).first { $0.id == id }
+            guard drive == nil || m.disks.isSubset(of: drive!.mountedDisks) else { continue }
+            if troubles[id] == m.trouble { troubles[id] = nil }
+            missing[id] = nil
+        }
+        refused = refused.filter { id, _ in now.contains { $0.drives.contains { $0.id == id && $0.mounts.isEmpty } } }
         here = here.filter { present.contains($0.key) }
         checksHere = checksHere.filter { present.contains($0.key) }
         troubles = troubles.filter { present.contains($0.key) }
@@ -240,7 +262,7 @@ import SwiftUI
         guard !isBusy else { return }
         troubles[drive.id] = nil
         blocked = nil
-        let away = operation == .check ? [] : Set(groups.first { $0.drives.contains(drive) }?.drives.map(\.id) ?? [drive.id])
+        let away = operation == .check ? [] : Set(groups.first { $0.drives.contains { $0.id == drive.id } }?.drives.map(\.id) ?? [drive.id])
         job = Job(drive: drive, away: away, progress: JobProgress(operation: operation))
         Task { await perform(operation, on: drive) }
     }
@@ -532,14 +554,14 @@ import SwiftUI
     }
 
     private func offerRescue(_ drive: DriveInfo) {
-        guard canRescue(drive), job == nil, !removingHelper, !isQuitting else { return }
+        guard canRescue(drive), job == nil, mounting == nil, !removingHelper, !isQuitting else { return }
         show(RescueModel(drive, reader: reader, copies: copies) { [weak self] in self?.devices.groups().flatMap(\.drives) ?? [] })
     }
 
     /// A new rescue of a device that has one open. The copy of the old one stays on the Mac either way: a second
     /// try can turn out worse than the first. Read directly, the old one can't stay open, because it holds the device.
     func startOver(_ drive: DriveInfo, keepingOpen: Bool) async {
-        guard canRescue(drive), job == nil, !removingHelper, let old = openRescue(of: drive), !old.isBusy else { return }
+        guard canRescue(drive), job == nil, mounting == nil, !removingHelper, let old = openRescue(of: drive), !old.isBusy else { return }
         // The new one comes first, or a third one that waits for the device could take it in between.
         offerRescue(drive)
         if !keepingOpen || old.isDirect { await closeRescue(old) }
@@ -610,7 +632,7 @@ import SwiftUI
         }
         new.mayRead = { [weak self, weak new] in
             guard let self, let new else { return false }
-            return !self.isQuitting && self.job == nil && !self.removingHelper && (self.reading == nil || self.reading == new.id)
+            return !self.isQuitting && self.job == nil && self.mounting == nil && !self.removingHelper && (self.reading == nil || self.reading == new.id)
         }
         new.hasNewer = { [weak self, weak new] in
             guard let self, let new, let drive = new.drive else { return false }
@@ -653,6 +675,69 @@ import SwiftUI
     }
 
     // MARK: Volumes
+
+    /// macOS knows the file system, so all it may take is to mount it.
+    func offersMount(_ drive: DriveInfo?) -> Bool { canRescue(drive) && drive?.waiting.isEmpty == false }
+
+    /// Not while something reads this very device.
+    func canMount(_ drive: DriveInfo?) -> Bool {
+        guard let drive, offersMount(drive), mounting == nil, !isQuitting, job?.drive.id != drive.id else { return false }
+        return !rescues.contains { $0.id == reading && $0.belongs(to: drive) }
+    }
+
+    /// It shows signs of failing, so its files come first, before anything writes to it.
+    func isWorn(_ drive: DriveInfo) -> Bool {
+        if check(drive)?.report.outcome == .errors { return true }
+        return latest(drive).map { [.failing, .watch].contains(ReportText($0.report).verdict) } ?? false
+    }
+
+    /// Whatever macOS writes while it is mounted would end up in the rest of the copy. Also in places that would
+    /// only be tried again if the user asks.
+    func hasUnfinishedCopy(of drive: DriveInfo) -> Bool {
+        rescues.contains { $0.phase != .choosing && $0.belongs(to: drive) && ($0.isDirect ? $0.isLost : ($0.map?.left ?? 0) > 0) }
+            || copies.all().contains { $0.map.left > 0 && $0.map.compare(RescueModel.identity(drive), size: drive.capacity) != .different }
+    }
+
+    /// The Mount button.
+    func startMount(_ drive: DriveInfo) {
+        guard canMount(drive) else { return }
+        if hasUnfinishedCopy(of: drive) { confirmingMount = true } else { Task { await mount(drive) } }
+    }
+
+    /// A normal mount, as in Disk Utility. macOS can write to the device then, and may repair it first, so this
+    /// is only for when the user asks.
+    func mount(_ old: DriveInfo) async {
+        // Its disk number can be another device's by now.
+        func current() -> DriveInfo? {
+            drives.first { $0.id == old.id && $0.disk == old.disk && $0.capacity == old.capacity && $0.name == old.name && $0.serial == old.serial }
+        }
+        refresh()
+        guard let drive = current(), canMount(drive) else { return }
+        let id = UUID()
+        mountID = id
+        mounting = drive.id
+        refused[drive.id] = nil
+        troubles[drive.id] = nil
+        rescues.filter { $0.belongs(to: drive) }.forEach { $0.willBeMounted() }
+        var failed: [(volume: WaitingVolume, status: UInt32)] = []
+        for volume in drive.waiting {
+            let status = await devices.mount(volume.disk)
+            guard mounting == drive.id, mountID == id else { return }         // it was pulled out
+            if let status { failed.append((volume, status)) }
+            refresh()
+            guard mounting == drive.id, current() != nil else { break }
+        }
+        mounting = nil
+        defer { refresh() }                      // a rescue may have been waiting
+        guard let now = current() else { return }
+        // Something else may have mounted it in the meantime.
+        failed.removeAll { now.mountedDisks.contains($0.volume.disk) }
+        guard let no = MountText.refusal(failed, noun: now.kind.noun, others: !now.mounts.isEmpty) else { return }
+        guard !now.mounts.isEmpty else { return refused[now.id] = no }
+        let trouble = Trouble(title: no.title, text: no.text)
+        troubles[now.id] = trouble
+        missing[now.id] = (Set(failed.map(\.volume.disk)), trouble)
+    }
 
     /// What Finder can show now. A read takes the drive's volumes away for a while.
     func openable(_ drive: DriveInfo) -> [MountedVolume] {

@@ -37,6 +37,14 @@ import MacSmartRescue
         var drive: DriveInfo
         /// Its serial number says so. Otherwise the user has to.
         var isCertain: Bool
+
+        /// What macOS knows about its volumes changes while it is connected.
+        static func == (a: Candidate, b: Candidate) -> Bool {
+            let x = a.drive, y = b.drive
+            // Unless its own IDs say that it's another one of the same kind.
+            if let k = x.key, let l = y.key, !DriveList.sameDevice(k, l) { return false }
+            return a.isCertain == b.isCertain && x.id == y.id && x.disk == y.disk && x.capacity == y.capacity && x.name == y.name && x.serial == y.serial
+        }
     }
 
     let id = UUID()
@@ -116,6 +124,9 @@ import MacSmartRescue
     private(set) var isClosed = false
     /// Since the device was lost: it was seen to be gone.
     @Published private(set) var wasAway = false
+    /// macOS mounted it since the last read, or tried to, and may have written to it. Going on takes the user's
+    /// word then, until something is read again.
+    @Published private(set) var mayHaveChanged = false
     /// Also the places where the device dropped out before. Until the copy ends, or the user has enough.
     @Published private(set) var tryingAgain = false
     /// Which of several came last: goes up each time that one begins to read.
@@ -319,12 +330,13 @@ import MacSmartRescue
 
     private struct AlreadyOpen: LocalizedError { var errorDescription: String? { "another rescue has it open" } }
 
-    /// With the device that is connected now. Another one's data must not get into this copy, so it asks if it can't tell.
+    /// With the device that is connected now. Another one's data must not get into this copy, so it asks if it can't
+    /// tell, and also if this one may have changed.
     func resume(tryingAgain again: Bool = false) {
         guard let c = candidate else { return }
         asksToTryAgain = again
         askedAbout = c
-        guard c.isCertain else { return asksWhetherSame = true }
+        guard c.isCertain, !mayHaveChanged else { return asksWhetherSame = true }
         itIsTheSame()
     }
 
@@ -344,6 +356,7 @@ import MacSmartRescue
     private func begin() {
         phase = .connecting
         isNewest()
+        wasAway = false                          // if this doesn't work, it isn't tried again without a replug
         asksWhetherSame = false
         onLink?(true)
         trouble = nil
@@ -410,6 +423,7 @@ import MacSmartRescue
         isLost = false
         // While it was still getting ready.
         if stopping { return pause(.stopped) }
+        mayHaveChanged = false
         phase = .copying
         started = Date()
         doneBefore = source.map.done.total
@@ -487,6 +501,7 @@ import MacSmartRescue
     /// It's back, and reading goes on where it was.
     private func reconnect(_ link: DeviceLink) async {
         source?.reconnect(link.source)
+        mayHaveChanged = false
         isLost = false
         stopping = false
         phase = .gallery
@@ -558,10 +573,12 @@ import MacSmartRescue
 
     func devicesChanged() { findDevice(mayGoOn: true) }
 
+    /// macOS is about to mount it, and may repair it first, even if it then refuses.
+    func willBeMounted() { if phase != .choosing { mayHaveChanged = true } }
+
     private func findDevice(mayGoOn: Bool = false) {
         guard !isClosed, link == nil, phase != .choosing, phase != .connecting, let map = source?.map, isDirect || !map.isComplete else { candidate = nil; return }
-        let here = look().filter { $0.mounts.isEmpty && !$0.inRAIDSet }
-        let same = here.compactMap { d -> Candidate? in
+        let all = look().filter { !$0.inRAIDSet }.compactMap { d -> Candidate? in
             switch map.compare(RescueModel.identity(d), size: d.capacity) {
             case .same: return Candidate(drive: d, isCertain: true)
             case .unsure: return Candidate(drive: d, isCertain: false)
@@ -569,11 +586,13 @@ import MacSmartRescue
             }
         }
         // Two that are just alike: the one in the old place is the better guess.
+        let same = all.filter { $0.drive.mounts.isEmpty }
+        if all.contains(where: { !$0.drive.mounts.isEmpty && ($0.isCertain || $0.drive.id == drive?.id) }) { mayHaveChanged = true }
         candidate = same.first(where: \.isCertain) ?? same.first { $0.drive.id == drive?.id } ?? same.first
         guard phase == .paused(.gone) || isLost else { return }
-        if candidate == nil { wasAway = true }
+        if all.isEmpty { wasAway = true }
         // By itself only after it was plugged in again: a device that hasn't left would just fail once more.
-        if mayGoOn, wasAway, !isSetAside, let c = candidate, c.isCertain, saving == nil, mayRead() {
+        if mayGoOn, wasAway, !mayHaveChanged, !isSetAside, let c = candidate, c.isCertain, saving == nil, mayRead() {
             wasAway = false
             goOn(with: c.drive)
         }

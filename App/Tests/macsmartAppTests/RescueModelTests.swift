@@ -114,6 +114,7 @@ private final class Card: ByteSource, @unchecked Sendable {
         return DriveList.groups(adapters: (present ? [a] : []) + (b.map { [$0] } ?? []), mounted: mounted ? ["disk\(number)s1": MountedVolume(name: "V", path: "/Volumes/V")] : [:])
     }
     func watch(_ changed: @escaping @MainActor () -> Void) { self.changed = changed }
+    func mount(_ disk: String) async -> UInt32? { nil }
     func install() async throws {}
     func remove() async throws {}
     func openApprovalSettings() {}
