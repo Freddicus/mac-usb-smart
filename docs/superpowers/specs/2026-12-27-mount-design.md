@@ -1,6 +1,6 @@
 # Mount: a plain Mount button for what isn't mounted
 
-Design for the version after 1.6.0. Status: approved and built on 2026-12-27. Tried on disk images, not yet on a real device.
+Design for the version after 1.6.0. Status: approved and built on 2026-12-27. The maintainer tried Mount on a real flash drive the same day, and it works. Unmount was asked for after that (see the end); it was tried on disk images, also with two partitions and one of them in use.
 
 Lines marked *(my call)* were settled by Claude while writing. The rest was agreed in conversation.
 
@@ -112,3 +112,13 @@ and its files may still be there.
 - Mount is off during a check and a rescue of the same device, and asks if there is an unfinished copy
 - Several volumes, one of them EFI, one refused
 - By hand: a stick that was unmounted in Disk Utility, then Mount
+
+## Unmount
+
+Asked for on 2026-12-27, after Mount worked: "there should probably be an unmount button too".
+
+- **Where:** in the toolbar beside Open in Finder, in the Drive menu, and by right-clicking a device in the sidebar.
+- **What it does:** a normal unmount of every volume on the device, one after the other, as in Disk Utility. It is never forced. Afterwards the page says "isn't mounted", that it can be unplugged, and offers Mount. *(my call)*
+- **When macOS refuses,** it is all or nothing: the volumes that did go are mounted again, as they were before the click. The page names those that are in use, and says not to unplug the device yet. The note goes when they are unmounted some other way. A file that was open on a test image gave 0xC010 (EBUSY).
+- **Where it isn't offered:** RAID sets, docks with several drives, the disk the Mac started from, and a device with a mounted EFI partition or a volume that only other software can mount, because Mount can't bring all of that back. Nor while macsmart reads the device. *(my call)*
+- **Unfinished copies remember it.** Mounting or unmounting a device marks its unfinished copies (`Preferences.changedCopies`), also those that no rescue has open. Before one of them goes on, the user is told that macOS may have changed the device.

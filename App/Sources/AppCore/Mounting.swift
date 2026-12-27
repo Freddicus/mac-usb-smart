@@ -68,6 +68,15 @@ public enum MountText {
         return text + (one ? " It’s encrypted, so you may have to unlock it in Disk Utility first." : " Something on it is encrypted, so you may have to unlock that in Disk Utility first.")
     }
 
+    /// After an unmount that macOS refused.
+    public static func stillMounted(_ names: [String], statuses: [UInt32], noun: String, lost: [String] = []) -> (title: String, text: String) {
+        func list(_ n: [String]) -> String { n.map { "“\($0)”" }.formatted(.list(type: .and).locale(Locale(identifier: "en_US"))) }
+        let what = list(names), also = lost.isEmpty ? "" : " macOS also couldn’t mount \(list(lost)) again. It comes back when you plug the \(noun) in again."
+        let inUse = statuses.allSatisfy { $0 == 0xF8DA_0002 || $0 == 0xC010 }
+        return inUse ? ("\(what) \(names.count == 1 ? "is" : "are") still in use", "Close the files and apps that use it, then try again. Don’t unplug the \(noun) yet." + also)
+            : ("macOS couldn’t unmount \(what)", "macOS didn’t say why. Try again in a moment, and don’t unplug the \(noun) yet." + also)
+    }
+
     private enum Reason: Int { case inUse, notAllowed, locked, encrypted, other }
 
     /// Disk Arbitration's own codes, or an errno with 0xC000 in front. File systems have more of their own.

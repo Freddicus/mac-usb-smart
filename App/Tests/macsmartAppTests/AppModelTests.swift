@@ -13,6 +13,7 @@ import Testing
     func groups() -> [DriveGroup] { DriveList.groups(adapters: adapters, mounted: ["disk4s1": MountedVolume(name: "Photos", path: "/Volumes/Photos")]) }
     func watch(_ changed: @escaping @MainActor () -> Void) { self.changed = changed }
     func mount(_ disk: String) async -> UInt32? { nil }
+    func unmount(_ disk: String) async -> UInt32? { nil }
 
     /// Cards in the slots of one reader, without a key.
     func plugInReader(_ location: Int, slots: [Int]) {

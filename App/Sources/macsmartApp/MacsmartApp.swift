@@ -65,6 +65,7 @@ struct DriveCommands: View {
         Button("Run Short Test") { drive.map { model.start(.shortTest, on: $0) } }.disabled(drive?.kind != .drive)
         Button("Run Extended Test…") { model.confirmingExtendedTest = true }.disabled(drive?.kind != .drive)
         Button("Mount") { model.selectedDrive.map(model.startMount) }.disabled(!model.canMount(model.selectedDrive))
+        Button("Unmount") { if let d = model.selectedDrive { Task { await model.unmount(d) } } }.disabled(!model.canUnmount(model.selectedDrive))
         Button("Rescue Files…") { drive.map(model.startRescue) }.disabled(!model.canRescue(drive))
         Divider()
         let rescue = model.selectedRescue
@@ -154,6 +155,11 @@ struct MainWindow: View {
                         .help("Open \(volumes[0].name) in Finder")
                 } else if volumes.count > 1 {
                     Menu { FinderItems(model: model, drive: drive) } label: { Label("Open in Finder", systemImage: "folder").labelStyle(.titleAndIcon) }
+                }
+                if model.canUnmount(drive) || model.unmounting == drive.id {
+                    Button { Task { await model.unmount(drive) } } label: { Label("Unmount", systemImage: "eject").labelStyle(.titleAndIcon) }
+                        .help("Takes \(drive.volumeList ?? "it") away from Finder, so that you can unplug it. Mount brings it back.")
+                        .disabled(!model.canUnmount(drive))
                 }
             }
             if let drive = model.selectedDrive, model.selectedReport != nil {

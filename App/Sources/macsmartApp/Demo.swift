@@ -49,7 +49,7 @@ private extension DriveReport {
 /// "settings" is the Settings window, with the usual choices.
 /// Getting files off a card: offer, choice, copying, gone, keeps, gallery, list, saved, direct, again. They need MACSMART_IMAGE, a
 /// made-up card from Scripts/demo-card.swift, and go through the same code as a real one.
-/// Not mounted: unmounted, mounting, refused, locked, linux.
+/// Not mounted: unmounted, mounting, refused, locked, linux. "inuse" is a stick that macOS wouldn't unmount.
 /// "unreadable" is a drive with a healthy report that a check couldn't read all of.
 @MainActor final class Demo: DeviceSource, DriveReader {
     let screen: String
@@ -64,7 +64,7 @@ private extension DriveReport {
         guard !["offer", "choice", "copying", "gone", "keeps"].contains(screen), let size = try? FileManager.default.attributesOfItem(atPath: image.path)[.size] as? UInt64 else { return 7_948_206_080 }
         return size
     }
-    private var hasMedia: Bool { isRescue || Demo.unmounted.contains(screen) || ["stick", "card", "reader", "checking", "checkingcard", "checked", "damaged"].contains(screen) }
+    private var hasMedia: Bool { isRescue || Demo.unmounted.contains(screen) || ["stick", "inuse", "card", "reader", "checking", "checkingcard", "checked", "damaged"].contains(screen) }
     var state: HelperState { screen == "approval" ? .needsApproval : screen == "unread" ? .notInstalled : .ready }
 
     static func fromEnvironment() -> Demo? {
@@ -158,6 +158,7 @@ private extension DriveReport {
             if screen.hasPrefix("checking") { model.start(.check, on: drive) }
             if isRescue, screen != "offer" { rescue(drive, model) }
             if ["mounting", "refused", "locked"].contains(screen) { model.startMount(drive) }
+            if screen == "inuse" { Task { await model.unmount(drive) } }
         }
         if let look = ProcessInfo.processInfo.environment["MACSMART_LOOK"] {
             DispatchQueue.main.async { NSApp.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua) }
@@ -283,17 +284,18 @@ private extension DriveReport {
                             disks: disks(6, 64_160_000_000, errors: screen == "damaged" ? 7 : 0), kind: .flashDrive, vendor: "Example", linkSpeed: 5_000_000_000),
                 AdapterInfo(product: "USB 3.0 Card Reader", vendorID: 0x1234, productID: 0x9abc, serial: "", locationID: 7, disks: disks(7, isRescue ? cardSize : 31_400_000_000), kind: .card, linkSpeed: 5_000_000_000),
             ]
-            return DriveList.groups(adapters: media, mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/"), "disk5s1": MountedVolume(name: "CAMERA", path: "/")]
-                .merging(Demo.unmounted.contains(screen) ? [:] : ["disk6s1": MountedVolume(name: "Travel", path: "/")]) { $1 },
+            return DriveList.groups(adapters: media, mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/Volumes"), "disk5s1": MountedVolume(name: "CAMERA", path: "/Volumes")]
+                .merging(Demo.unmounted.contains(screen) ? [:] : ["disk6s1": MountedVolume(name: "Travel", path: "/Volumes")]) { $1 },
                 waiting: Demo.unmounted.contains(screen) && screen != "linux" ? ["disk6s1": WaitingVolume(disk: "disk6s1", kind: screen == "locked" ? "apfs" : "exfat", name: "Travel", isEncrypted: screen == "locked")] : [:])
         }
-        return DriveList.groups(adapters: [adapter(1, screen == "failing" ? 1_000_204_886_016 : 256_060_514_304, "A"), adapter(2, 480_103_981_056, "B")], mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/")])
+        return DriveList.groups(adapters: [adapter(1, screen == "failing" ? 1_000_204_886_016 : 256_060_514_304, "A"), adapter(2, 480_103_981_056, "B")], mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/Volumes")])
     }
     func watch(_ changed: @escaping @MainActor () -> Void) {}
     func mount(_ disk: String) async -> UInt32? {
         if screen == "mounting" { try? await Task.sleep(nanoseconds: 3_600_000_000_000) }
         return screen == "locked" ? 0xC04D : 0xD001
     }
+    func unmount(_ disk: String) async -> UInt32? { 0xC010 }
     func install() async throws {}
     func remove() async throws {}
     func openApprovalSettings() {}

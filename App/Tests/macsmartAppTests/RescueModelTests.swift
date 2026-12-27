@@ -115,6 +115,7 @@ private final class Card: ByteSource, @unchecked Sendable {
     }
     func watch(_ changed: @escaping @MainActor () -> Void) { self.changed = changed }
     func mount(_ disk: String) async -> UInt32? { nil }
+    func unmount(_ disk: String) async -> UInt32? { nil }
     func install() async throws {}
     func remove() async throws {}
     func openApprovalSettings() {}
@@ -374,6 +375,24 @@ private func files(_ u: URL) -> [String] { ((try? FileManager.default.contentsOf
     await b.until { b.rescue.phase == .paused(.gone) }
     // Nothing holds the helper any more, and the pictures can be shown.
     #expect(!b.model.isBusy && !b.rescue.isLost)
+}
+
+@MainActor @Test func aReplugWhileTheCopyIsMadeCounts() async throws {
+    let b = Bench()
+    b.card.set(fatal: (5 << 20)..<(6 << 20))
+    b.begin(copy: false)
+    await b.until { b.rescue.summary != nil }
+    b.rescue.searchEverything()
+    await b.until { b.rescue.isLost && b.rescue.summary != nil }
+    b.card.set()
+    b.present = false; b.changed?()
+    #expect(b.rescue.wasAway)
+    b.rescue.makeCopy(in: b.folder.appendingPathComponent("Elsewhere"))
+    #expect(b.rescue.phase == .connecting)
+    // Back before the copy's file is in its place.
+    b.card.replug(); b.number = 6; b.present = true; b.changed?()
+    await b.until { b.rescue.phase == .gallery && !b.rescue.isDirect && b.rescue.summary?.unfinished == false }
+    #expect(b.links == 2 && b.rescue.items.count == 8)
 }
 
 @MainActor @Test func aRefusalLeadsBackToTheChoice() async {

@@ -15,7 +15,7 @@ struct RescueSection: View {
 
     var body: some View {
         if model.canRescue(drive) {
-            let page = UnmountedText(drive: drive, refusal: model.refused[drive.id], isMounting: model.mounting == drive.id)
+            let page = UnmountedText(drive: drive, refusal: model.refused[drive.id], isMounting: model.mounting == drive.id, wasUnmounted: model.canUnplug(drive), isBeingRead: model.isBeingRead(drive))
             if isHeadline {
                 Headline(condition: page.isMounting ? .busy : .unread, symbol: page.isMounting ? nil : page.symbol, title: page.title, text: page.text)
                 details(page)
@@ -51,7 +51,7 @@ struct RescueSection: View {
     }
 
     private var rescue: some View {
-        Button("Rescue Files…") { model.startRescue(drive) }.disabled(model.job != nil || model.mounting != nil || model.removingHelper)
+        Button("Rescue Files…") { model.startRescue(drive) }.disabled(model.job != nil || model.movesVolumes || model.removingHelper)
     }
 
     private func mount(_ page: UnmountedText) -> some View {
@@ -69,7 +69,7 @@ struct UnmountedText: Equatable {
     /// Otherwise a rescue is what to do first.
     var mountsFirst: Bool { canMount && refusal?.mayBeDamaged != true }
 
-    init(drive: DriveInfo, refusal: MountText.Refusal?, isMounting: Bool) {
+    init(drive: DriveInfo, refusal: MountText.Refusal?, isMounting: Bool, wasUnmounted: Bool = false, isBeingRead: Bool = false) {
         let noun = drive.kind.noun
         let neverErase = "If macOS offers to initialize it, choose Ignore. Initializing erases it."
         self.refusal = refusal
@@ -88,8 +88,8 @@ struct UnmountedText: Equatable {
             title = "This \(noun) isn’t mounted"
             text = MountText.waiting(drive.waiting)
             symbol = "externaldrive"
-            notes = ["If you’ve just plugged it in, macOS may still be checking it.",
-                     "Mounting lets macOS write to it. If it may be failing, or holds the only copy of something, choose Rescue Files first."]
+            notes = (isBeingRead ? [] : [wasUnmounted ? "You can unplug it now, or mount it again." : "If you’ve just plugged it in, macOS may still be checking it."])
+                + ["Mounting lets macOS write to it. If it may be failing, or holds the only copy of something, choose Rescue Files first."]
         } else {
             title = "macOS hasn’t opened this \(noun)"
             text = drive.partitionFormat.map { "It has a \($0) partition, which macOS can’t read. Nothing has to be wrong with the \(noun). macsmart can look for photos, videos and other files on it by their content, and changes nothing." }
@@ -112,7 +112,7 @@ private struct OpenRescueButtons: View {
             Button("Show the Open Rescue") { model.startRescue(drive) }.buttonStyle(ActionButton())
             Button("Start Over…") { asks = true }.controlSize(.large)
                 .help(rescue.isBusy ? "The open rescue is still working. Stop it first." : "Start a new rescue of this \(rescue.noun)")
-                .disabled(rescue.isBusy || model.job != nil || model.mounting != nil || model.removingHelper)
+                .disabled(rescue.isBusy || model.job != nil || model.movesVolumes || model.removingHelper)
         }
         .confirmationDialog(rescue.isDirect ? "Close the open rescue and start over?" : "Keep the open rescue?", isPresented: $asks) {
             if rescue.isDirect {
@@ -234,6 +234,7 @@ struct RescueChoice: View {
                 Section(title: sure ? "There is a copy of this \(rescue.noun) already" : "There is a copy of a \(rescue.noun) like this one") {
                     Paragraph("From \(copy.changed.formatted(date: .abbreviated, time: .shortened)), \(copy.map.isComplete ? "finished" : "\(copy.percent)% done")."
                         + (sure ? "" : " It has no serial number, so only you can tell whether it is the same one."))
+                    if !copy.map.isSettled, rescue.copies.mayHaveChanged(copy.url) { Paragraph(RescueText.mayHaveChanged).foregroundStyle(Theme.watch) }
                     // What a settled one lacks can be tried again from its list of files.
                     Button(copy.map.isSettled ? "Use This Copy" : "Go On With This Copy") {
                         if copy.map.isSettled { rescue.use(copy) } else { rescue.goOn(with: drive, copy: copy) }

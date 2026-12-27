@@ -41,6 +41,13 @@ struct RescueCopies {
         preferences.copies.append(url)
     }
 
+    /// macOS mounted the device since it was last read into this copy, or tried to. Kept until the copy goes on.
+    func mayHaveChanged(_ copy: URL) -> Bool { preferences.changedCopies.contains { $0.path == copy.path } }
+    func set(mayHaveChanged: Bool, _ copy: URL) {
+        guard mayHaveChanged != self.mayHaveChanged(copy) else { return }
+        if mayHaveChanged { preferences.changedCopies.append(copy) } else { preferences.changedCopies.removeAll { $0.path == copy.path } }
+    }
+
     /// Both files. Only a copy with our notes beside it is ours to throw away.
     func discard(_ copy: URL, _ dispose: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) throws {
         let notes = DeviceCopy.mapURL(for: copy)
@@ -48,6 +55,7 @@ struct RescueCopies {
         try dispose(copy)
         try? dispose(notes)
         preferences.copies.removeAll { $0.path == copy.path }
+        set(mayHaveChanged: false, copy)
     }
 
     /// "Flash Drive 64.2 GB, 2026-12-24.img", or with a number if that is taken.

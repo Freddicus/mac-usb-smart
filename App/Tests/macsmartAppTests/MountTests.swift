@@ -12,6 +12,11 @@ private final class Blank: ByteSource, @unchecked Sendable {
     let size: UInt64 = 1 << 20
     func read(_ offset: UInt64, _ length: Int) -> Reading { .data([UInt8](repeating: 0, count: length)) }
 }
+/// Never gets far.
+private final class Slow: ByteSource, @unchecked Sendable {
+    let size: UInt64 = 1 << 20
+    func read(_ offset: UInt64, _ length: Int) -> Reading { usleep(50_000); return .data([UInt8](repeating: 1, count: length)) }
+}
 /// Goes away in the middle, once.
 private final class Dropout: ByteSource, @unchecked Sendable {
     let size: UInt64 = 1 << 20
@@ -57,19 +62,35 @@ private final class NoDefaults: UserDefaults {
     }
     deinit { try? FileManager.default.removeItem(at: folder) }
 
+    /// It is one of a set's drives, or a dock with a second drive.
+    var inSet = false, isDock = false
+    /// Its EFI partition, and one that only other software can mount.
+    var systemPart: String?, foreign: String?
+    var path: String?
     func groups() -> [DriveGroup] {
-        let parts = ["disk4s1", "disk4s2"].map { DiskInfo(bsdName: $0, content: "", isWhole: false, isVirtual: false) }
+        let second = DiskInfo(bsdName: "disk5", content: "", isWhole: true, isVirtual: false, sizeBytes: 9, unit: 1)
+        let parts = ["disk4s1", "disk4s2"].map { DiskInfo(bsdName: $0, content: $0 == systemPart ? "C12A7328-F81F-11D2-BA4B-00A0C93EC93B" : "", isWhole: false, isVirtual: false) }
         let stick = AdapterInfo(product: "Stick", vendorID: 1, productID: 2, serial: "STICK-4711", locationID: 1,
-                                disks: [DiskInfo(bsdName: "disk4", content: "", isWhole: true, isVirtual: false, sizeBytes: size)] + parts, kind: .flashDrive)
-        let up = mounted.map { ($0, MountedVolume(name: $0, path: "/Volumes/" + $0)) }
+                                disks: [DiskInfo(bsdName: "disk4", content: "", isWhole: true, isVirtual: false, sizeBytes: size)] + parts + (isDock ? [second] : []), raidSets: inSet ? ["SET"] : [], kind: inSet || isDock ? .drive : .flashDrive)
+        let up = mounted.map { ($0, MountedVolume(name: $0, path: path ?? "/Volumes/" + $0, canReturn: $0 != foreign)) }
         return DriveList.groups(adapters: present ? [stick] : [], mounted: Dictionary(uniqueKeysWithValues: up),
                                 waiting: Dictionary(uniqueKeysWithValues: volumes.map { ($0.disk, $0) }))
     }
+    /// Only for mounting.
+    var mountAnswers: [String: UInt32] = [:]
     func mount(_ disk: String) async -> UInt32? {
         asked.append(disk)
+        if let no = mountAnswers[disk] { return no }
         while isSlow { try? await Task.sleep(nanoseconds: 5_000_000) }
         if let no = answers[disk] { return no }
         mounted.insert(disk)
+        return nil
+    }
+    func unmount(_ disk: String) async -> UInt32? {
+        asked.append("-" + disk)
+        while isSlow { try? await Task.sleep(nanoseconds: 5_000_000) }
+        if let no = answers[disk] { return no }
+        mounted.remove(disk)
         return nil
     }
     func watch(_ changed: @escaping @MainActor () -> Void) { self.changed = changed }
@@ -455,4 +476,163 @@ private final class NoDefaults: UserDefaults {
     #expect(RescueModel.Candidate(drive: known, isCertain: false) != RescueModel.Candidate(drive: b.stick, isCertain: false))
     b.size = 2 << 20; b.changed?()
     #expect(RescueModel.Candidate(drive: known, isCertain: false) != RescueModel.Candidate(drive: b.stick, isCertain: false))
+}
+
+// The Unmount button.
+
+@MainActor @Test func anUnmountGivesTheDeviceBackToMountAndRescue() async {
+    let b = Bench()
+    #expect(!b.model.canUnmount(b.stick), "nothing on it is mounted")
+    b.mounted = ["disk4s1", "disk4s2"]; b.changed?()
+    #expect(b.model.canUnmount(b.stick))
+    await b.model.unmount(b.stick)
+    #expect(b.asked == ["-disk4s1", "-disk4s2"])
+    #expect(b.stick.mounts.isEmpty && b.model.unmounting == nil && b.model.troubles.isEmpty)
+    #expect(b.model.canMount(b.stick) && b.model.canRescue(b.stick) && !b.model.canUnmount(b.stick))
+    // The page says so, until something changes.
+    func page() -> UnmountedText { UnmountedText(drive: b.stick, refusal: nil, isMounting: false, wasUnmounted: b.model.unmounted.contains(b.stick.id)) }
+    #expect(page().notes.contains { $0.contains("You can unplug it now") } && !page().notes.contains { $0.contains("just plugged it in") })
+    await b.model.mount(b.stick)
+    b.mounted = []; b.changed?()                           // this time by somebody else
+    #expect(!page().notes.contains { $0.contains("You can unplug it now") })
+}
+
+@MainActor @Test func aVolumeInUseStaysAndIsNamed() async {
+    let b = Bench()
+    b.mounted = ["disk4s1", "disk4s2"]; b.changed?()
+    b.answers = ["disk4s2": 0xC010]
+    await b.model.unmount(b.stick)
+    // The other one is put back: half a device in Finder, and no button for the rest, helps nobody.
+    #expect(b.asked == ["-disk4s1", "-disk4s2", "disk4s1"])
+    #expect(b.stick.mountedDisks == ["disk4s1", "disk4s2"] && b.model.unmounted.isEmpty && b.model.unmounting == nil)
+    let t = b.model.troubles[b.stick.id]
+    #expect(t?.title == "“disk4s2” is still in use" && t?.text.contains("Don’t unplug") == true)
+    // The next try works, and the note goes.
+    b.answers = [:]
+    await b.model.unmount(b.stick)
+    #expect(b.stick.mounts.isEmpty && b.model.troubles.isEmpty && b.model.unmounted == [b.stick.id])
+}
+
+@MainActor @Test func theNoteGoesWhenTheVolumeIsUnmountedSomeOtherWay() async {
+    let b = Bench()
+    b.mounted = ["disk4s1"]; b.changed?()
+    b.answers = ["disk4s1": 0x1234]
+    await b.model.unmount(b.stick)
+    #expect(b.model.troubles[b.stick.id]?.title == "macOS couldn’t unmount “disk4s1”")
+    b.changed?()
+    #expect(b.model.troubles.count == 1)
+    b.mounted = []; b.changed?()
+    #expect(b.model.troubles.isEmpty)
+}
+
+@MainActor @Test func whatMountCouldNotBringBackIsNotUnmounted() {
+    let set = Bench()
+    set.inSet = true; set.mounted = ["disk4s1"]; set.changed?()
+    #expect(!set.stick.mounts.isEmpty && !set.model.canUnmount(set.stick))
+    let dock = Bench()
+    dock.isDock = true; dock.mounted = ["disk4s1"]; dock.changed?()
+    #expect(!dock.stick.mounts.isEmpty && !dock.model.canUnmount(dock.stick))
+    // The Mac started from it.
+    let system = Bench()
+    system.path = "/"; system.mounted = ["disk4s1"]; system.changed?()
+    #expect(!system.stick.mounts.isEmpty && !system.model.canUnmount(system.stick))
+}
+
+@MainActor @Test func nothingElseStartsWhileItUnmounts() async {
+    let b = Bench()
+    b.mounted = ["disk4s1"]; b.changed?()
+    b.isSlow = true
+    let stick = b.stick
+    let task = Task { await b.model.unmount(stick) }
+    await b.until { b.asked.count == 1 }
+    #expect(b.model.unmounting == stick.id && b.model.isBusy && !b.model.canUnmount(stick))
+    b.model.start(.check, on: stick)
+    #expect(b.model.job == nil)
+    // Pulled out in the middle: nothing waits for macOS then.
+    b.present = false; b.changed?()
+    #expect(b.model.unmounting == nil && !b.model.isBusy)
+    b.isSlow = false
+    await task.value
+    #expect(b.model.troubles.isEmpty && b.model.unmounted.isEmpty)
+}
+
+@MainActor @Test func whatCouldNotBePutBackIsNamed() async {
+    let b = Bench()
+    b.mounted = ["disk4s1", "disk4s2"]; b.changed?()
+    b.answers = ["disk4s2": 0xC010]
+    b.mountAnswers = ["disk4s1": 0xD001]
+    await b.model.unmount(b.stick)
+    #expect(b.stick.mountedDisks == ["disk4s2"])
+    let text = b.model.troubles[b.stick.id]?.text
+    #expect(text?.contains("couldn’t mount “disk4s1” again") == true)
+}
+
+@MainActor @Test func aSystemPartOrAForeignVolumeIsNotUnmounted() {
+    let efi = Bench()
+    efi.systemPart = "disk4s1"; efi.mounted = ["disk4s1", "disk4s2"]; efi.changed?()
+    #expect(!efi.model.canUnmount(efi.stick), "Mount leaves it out")
+    efi.mounted = ["disk4s2"]; efi.changed?()
+    #expect(efi.model.canUnmount(efi.stick))
+    let foreign = Bench()
+    foreign.foreign = "disk4s2"; foreign.mounted = ["disk4s1", "disk4s2"]; foreign.changed?()
+    #expect(!foreign.model.canUnmount(foreign.stick))
+}
+
+@MainActor @Test func thePageDoesNotSayUnplugWhileItIsRead() async throws {
+    let b = Bench()
+    b.mounted = ["disk4s1"]; b.changed?()
+    await b.model.unmount(b.stick)
+    #expect(b.model.canUnplug(b.stick))
+    b.source = Slow()
+    b.model.startRescue(b.stick)
+    let rescue = b.model.rescues[0]
+    rescue.wantsCopy = true
+    rescue.start()
+    await b.until { rescue.phase == .copying }
+    #expect(b.model.isBeingRead(b.stick) && !b.model.canUnplug(b.stick))
+    let page = UnmountedText(drive: b.stick, refusal: nil, isMounting: false, wasUnmounted: b.model.canUnplug(b.stick), isBeingRead: true)
+    #expect(!page.notes.contains { $0.contains("unplug") || $0.contains("plugged") })
+    rescue.stop()
+    await b.until { rescue.phase != .copying && b.model.reading == nil }
+    #expect(b.model.canUnplug(b.stick))
+}
+
+@MainActor @Test func aClosedCopyRemembersTheMount() async throws {
+    let b = Bench()
+    let source = Dropout()
+    b.source = source
+    b.model.startRescue(b.stick)
+    var rescue = b.model.rescues[0]
+    rescue.wantsCopy = true
+    rescue.start()
+    await b.until { rescue.phase == .paused(.gone) && b.model.reading == nil }
+    source.back()
+    let copy = try #require(rescue.copy)
+    #expect(!b.model.copies.mayHaveChanged(copy))
+    await b.model.closeRescue(rescue)
+    #expect(b.model.rescues.isEmpty && b.model.copies.all().count == 1)
+    await b.model.mount(b.stick)
+    #expect(b.model.copies.mayHaveChanged(copy), "the choice says so before it goes on")
+    let fromFile = try RescueModel(copy: copy, reader: b, copies: b.model.copies, look: { [] })
+    #expect(fromFile.mayHaveChanged)
+    await fromFile.close()
+    b.mounted = []; b.changed?()
+    // Going on is the user's word. Then it is settled.
+    b.model.startRescue(b.stick)
+    rescue = b.model.rescues[0]
+    rescue.goOn(with: b.stick, copy: try #require(rescue.earlier.first))
+    await b.until { rescue.summary != nil }
+    #expect(!b.model.copies.mayHaveChanged(copy))
+}
+
+@MainActor @Test func anUnmountTellsTheCopiesToo() async throws {
+    let b = Bench()
+    let folder = b.model.copies.usualFolder, url = folder.appendingPathComponent("c.img")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let copy = try DeviceCopy.create(at: url, device: RescueModel.identity(b.stick), size: b.stick.capacity)
+    copy.close()
+    b.model.copies.remember(url)
+    b.mounted = ["disk4s1"]; b.changed?()                   // by macOS, when it was plugged in
+    await b.model.unmount(b.stick)
+    #expect(b.model.copies.mayHaveChanged(url))
 }

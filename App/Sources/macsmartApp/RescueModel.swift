@@ -169,6 +169,7 @@ import MacSmartRescue
         folder = url.deletingLastPathComponent()
         copy = url
         isOurCopy = FileManager.default.fileExists(atPath: DeviceCopy.mapURL(for: url).path)
+        mayHaveChanged = copies.mayHaveChanged(url)
         phase = .gallery
         findDevice()
         search()
@@ -259,6 +260,7 @@ import MacSmartRescue
     private func startCopy() {
         guard let drive, phase == .choosing, helperIsFree() else { return }
         begin()
+        wasAway = false
         Task {
             guard let link = await connect(drive) else { return give(back: .choosing) }
             do {
@@ -284,6 +286,7 @@ import MacSmartRescue
         // Read directly, the same files stay on screen, and so does what is left to save.
         let unfinished = isDirect ? saved : nil
         begin()
+        wasAway = false                          // if this doesn't work, it isn't tried again without a replug
         saved = unfinished
         self.drive = drive
         candidate = nil
@@ -324,6 +327,7 @@ import MacSmartRescue
         }
         copy = earlier.url
         isOurCopy = true
+        mayHaveChanged = copies.mayHaveChanged(earlier.url)
         isNewest()
         showFiles()
     }
@@ -356,7 +360,6 @@ import MacSmartRescue
     private func begin() {
         phase = .connecting
         isNewest()
-        wasAway = false                          // if this doesn't work, it isn't tried again without a replug
         asksWhetherSame = false
         onLink?(true)
         trouble = nil
@@ -423,7 +426,7 @@ import MacSmartRescue
         isLost = false
         // While it was still getting ready.
         if stopping { return pause(.stopped) }
-        mayHaveChanged = false
+        hasChanged(false)
         phase = .copying
         started = Date()
         doneBefore = source.map.done.total
@@ -478,6 +481,7 @@ import MacSmartRescue
     private func startDirectly() {
         guard let drive, phase == .choosing, helperIsFree() else { return }
         begin()
+        wasAway = false
         Task {
             guard let link = await connect(drive) else { return give(back: .choosing) }
             do {
@@ -501,7 +505,7 @@ import MacSmartRescue
     /// It's back, and reading goes on where it was.
     private func reconnect(_ link: DeviceLink) async {
         source?.reconnect(link.source)
-        mayHaveChanged = false
+        hasChanged(false)
         isLost = false
         stopping = false
         phase = .gallery
@@ -547,6 +551,7 @@ import MacSmartRescue
                 self.copy = url
                 isOurCopy = true
                 isDirect = false
+                if mayHaveChanged { hasChanged(true) }
                 self.scratch = nil
                 try? FileManager.default.removeItem(at: scratch)
                 if let link, !isLost { await fill(link) } else {
@@ -574,7 +579,13 @@ import MacSmartRescue
     func devicesChanged() { findDevice(mayGoOn: true) }
 
     /// macOS is about to mount it, and may repair it first, even if it then refuses.
-    func willBeMounted() { if phase != .choosing { mayHaveChanged = true } }
+    func willBeMounted() { if phase != .choosing { hasChanged(true) } }
+
+    /// Also for the next time that this copy is opened.
+    private func hasChanged(_ it: Bool) {
+        if mayHaveChanged != it { mayHaveChanged = it }
+        if let copy, isOurCopy { copies.set(mayHaveChanged: it, copy) }
+    }
 
     private func findDevice(mayGoOn: Bool = false) {
         guard !isClosed, link == nil, phase != .choosing, phase != .connecting, let map = source?.map, isDirect || !map.isComplete else { candidate = nil; return }
@@ -587,7 +598,7 @@ import MacSmartRescue
         }
         // Two that are just alike: the one in the old place is the better guess.
         let same = all.filter { $0.drive.mounts.isEmpty }
-        if all.contains(where: { !$0.drive.mounts.isEmpty && ($0.isCertain || $0.drive.id == drive?.id) }) { mayHaveChanged = true }
+        if all.contains(where: { !$0.drive.mounts.isEmpty && ($0.isCertain || $0.drive.id == drive?.id) }) { hasChanged(true) }
         candidate = same.first(where: \.isCertain) ?? same.first { $0.drive.id == drive?.id } ?? same.first
         guard phase == .paused(.gone) || isLost else { return }
         if all.isEmpty { wasAway = true }

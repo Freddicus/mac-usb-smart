@@ -1,6 +1,6 @@
 # mac-usb-smart
 
-A Swift command-line tool for macOS. It reads SMART health data from SATA drives in USB adapters by capturing the USB device and speaking UAS or Bulk-Only to it directly. The README covers the design, with diagrams; read it first.
+A Swift command-line tool for macOS. It reads SMART health data from SATA drives in USB adapters by capturing the USB device and speaking UAS or Bulk-Only to it directly. Freddicus Game Studios offers it for free. The README is for the people who use it, and `docs/how-it-works.md` covers the design, with diagrams; read both first.
 
 ## Build, test, run
 
@@ -21,7 +21,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **Read-only, always.** The tool exists to inspect drives that may hold the only copy of someone's data.
   - Never add a data-out path, or a command that writes, erases or changes settings, without the user explicitly asking.
   - `selftest` is the command's one exception, which the user asked for on 2026-12-22. It may start a short or extended self-test and stop it. Those three commands need `allowSelfTests` on the transport, which only `SelfTestCommand.swift` sets. `read` must never start a test. Don't add captive, selective, conveyance or vendor tests.
-  - **Mount is the app's exception,** which the user asked for on 2026-12-27: it asks macOS for a normal mount, after which macOS may write to the drive. Only when the user clicks Mount, never by itself, and with no other options, repairs or force. macsmart still writes nothing itself. See `docs/superpowers/specs/2026-12-27-mount-design.md`.
+  - **Mount is the app's exception,** which the user asked for on 2026-12-27: it asks macOS for a normal mount, after which macOS may write to the drive. Only when the user clicks Mount, never by itself, and with no other options, repairs or force. macsmart still writes nothing itself. **Unmount** (asked for the same day) is its counterpart: a normal unmount of all the device's volumes, only on a click, never forced, and only where Mount can bring everything back (no RAID set, no dock with several drives, not the system's disk, no EFI partition). If one volume is in use, the others are mounted again as they were. See `docs/superpowers/specs/2026-12-27-mount-design.md`.
   - Every CDB goes through `ReadOnlyPolicy.check` (`Sources/MacSmartCore/Commands.swift`). A new command needs a policy entry and a refusal test for its dangerous neighbours.
   - UAS never opens the data-out pipe.
 - **`check` only reads, through macOS** (`Sources/macsmart/CheckCommand.swift`). It opens `/dev/rdiskN` with `O_RDONLY`, sends no USB command, captures nothing and unmounts nothing. It takes only disks from `storageDevices()`, never an internal one. Never add a write test, not even for fake capacity.
@@ -61,10 +61,10 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **The helper updates by build number.** `CFBundleVersion` differs in every build, and the app registers the helper again when the running one has another number.
 - **For a rescue,** the app makes a socket pair and passes one end to the helper as a `FileHandle`; the helper gives it to `macsmart serve` as standard input and output. `serve` ignores SIGINT, so such a job is stopped with SIGTERM.
 - **The demo's rescue screens** (`offer`, `choice`, `copying`, `gone`, `keeps`, `gallery`, `list`, `saved`, `direct`, `again`) need a card image in `MACSMART_IMAGE`. `swift Scripts/demo-card.swift .build/demo-card.img` draws one.
-- **The demo's screens for what isn't mounted** are `unmounted`, `mounting`, `refused`, `locked` and `linux`; `offer` is the one that macOS doesn't know.
+- **The demo's screens for what isn't mounted** are `unmounted`, `mounting`, `refused`, `locked` and `linux`, and `inuse` for a stick that macOS wouldn't unmount; `offer` is the one that macOS doesn't know.
 - **Any number of rescues can be open, but only one reads a device** (`AppModel.reading`), because the helper does one job at a time. A rescue asks `mayRead` before it connects, touches no line but its own, and never opens a copy that another one has open (`isOpen`). Of several rescues of one device, only the one that began last goes on by itself after a replug (`isSetAside`).
 - **Rescue copies** are listed in `Preferences.copies`. Only an image with our map beside it may be thrown away, and only into the Trash.
-- **Mounting** runs in the app, as the user (`AppModel.mount`), not in the helper. macOS says beforehand whether it knows a file system (`WaitingVolume`), but never why it refused, so `MountText` says "may be damaged" at most. Nothing else is read while it mounts, and a device that is being read can't be mounted. Once macOS mounted a device, or tried to, its rescues need the user's word before they go on (`RescueModel.mayHaveChanged`), or old and new data end up in one image.
+- **Mounting and unmounting** run in the app, as the user (`AppModel.mount`, `unmount`), not in the helper. macOS says beforehand whether it knows a file system (`WaitingVolume`), but never why it refused, so `MountText` says "may be damaged" at most. Nothing else is read while it mounts, and a device that is being read can't be mounted. Once macOS mounted a device, or tried to, its rescues need the user's word before they go on (`RescueModel.mayHaveChanged`, kept in `Preferences.changedCopies` for closed ones), or old and new data end up in one image.
 - **Name overlay modules yourself** (`import _QuickLook_SwiftUI`). SwiftPM 6.1 doesn't find them.
 - **Progress comes from the command's messages on stderr** (`JobProgress`). When you reword one in `Sources/macsmart`, update `JobProgress` and its test.
 - **The user can put the reports in any folder,** so clearing and moving only touch what `ReportStore` recognizes as its own, and clearing uses the Trash. macsmart always makes a folder of its own inside the chosen one.
@@ -122,6 +122,9 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 
 ## Publishing
 
+- **Public texts are in the studio's voice** ("we"): the README, `docs/how-it-works.md`, `site/index.html`, the issue form, the release notes and the Homebrew tap. Freddicus Game Studios built macsmart for itself, uses it, and gives it away. **Never oversell:** say only what was tried, keep "Before you count on it" and "Other tools" honest and current, and don't call macsmart the first, the only or the best. What it can do is one thing, what it was tested with is another.
+- **The website** is `site/`, published by `.github/workflows/pages.yml` to https://freddicus.github.io/mac-usb-smart/. It has no scripts, fonts or trackers from elsewhere; keep it so. The workflow's first lines say how to look at it before a push.
+- **The logo** (`docs/images/freddicus-game-studios.png`) is the studio's, from freddicusgames.com, with less margin. Use it as it is.
 - **The repo is public** (github.com/Freddicus/mac-usb-smart): SHA-256 object format, MIT license, copyright Freddicus Game Studios, LLC. Commits are GPG-signed; anything that rewrites history must re-sign (`--gpg-sign`).
 - **No real serials, WWNs or volume UUIDs in commits.** Before committing a fixture from a real drive, replace its serial and WWN (IDENTIFY words 10-19 and 108-111) and recompute the checksum (byte 511). The current fixtures use `FAKE-SERIAL-M4-00001` and `FAKE-SERIAL-TS-00002`.
 

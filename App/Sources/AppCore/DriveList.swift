@@ -8,10 +8,13 @@ import MacSmartDevices
 public struct MountedVolume: Equatable, Sendable {
     public let name, path: String
     public let uuid: String?
-    public init(name: String, path: String, uuid: String? = nil) {
+    /// macOS could mount it again by itself. Not what other software mounted.
+    public let canReturn: Bool
+    public init(name: String, path: String, uuid: String? = nil, canReturn: Bool = true) {
         self.name = name
         self.path = path
         self.uuid = uuid
+        self.canReturn = canReturn
     }
 }
 
@@ -37,6 +40,8 @@ public struct DriveInfo: Equatable, Sendable, Identifiable {
     public let mounts: [MountedVolume]
     /// The BSD names of those.
     public let mountedDisks: Set<String>
+    /// macOS can mount all of them again, and would show them: no EFI partition, and nothing that other software mounted.
+    public let canReturn: Bool
     /// Those that macOS could mount, but hasn't.
     public let waiting: [WaitingVolume]
     /// "Linux", if the partition table says so.
@@ -76,6 +81,7 @@ public enum DriveList {
     /// `mounted`: volumes by BSD name.
     public static func groups(adapters: [AdapterInfo], mounted: [String: MountedVolume], waiting: [String: WaitingVolume] = [:]) -> [DriveGroup] {
         func up(_ disks: [DiskInfo]) -> Set<String> { Set(disks.map(\.bsdName)).intersection(mounted.keys) }
+        func back(_ disks: [DiskInfo]) -> Bool { disks.allSatisfy { d in mounted[d.bsdName].map { $0.canReturn && d.isForPeople } ?? true } }
         func ready(_ disks: [DiskInfo]) -> [WaitingVolume] { disks.filter { $0.isForPeople && mounted[$0.bsdName] == nil }.compactMap { waiting[$0.bsdName] } }
         let present = adapters.filter { a in a.disks.contains { $0.isWhole && !$0.isVirtual } }
         var order: [String] = []
@@ -100,7 +106,7 @@ public enum DriveList {
                     id: id, kind: a.kind, disk: whole.bsdName, location: location,
                     key: (a.card?.key).map { $0 + "@\(whole.sizeBytes)" } ?? key(parts, mounted, waiting, size: whole.sizeBytes),
                     adapter: name, usbID: DriveList.hex4(a.vendorID) + ":" + DriveList.hex4(a.productID),
-                    capacity: whole.sizeBytes, mounts: mounts, mountedDisks: up(parts), waiting: ready(parts), partitionFormat: parts.contains(where: \.isLinux) ? "Linux" : nil, inRAIDSet: false, partners: 0, drivesInAdapter: 1,
+                    capacity: whole.sizeBytes, mounts: mounts, mountedDisks: up(parts), canReturn: back(parts), waiting: ready(parts), partitionFormat: parts.contains(where: \.isLinux) ? "Linux" : nil, inRAIDSet: false, partners: 0, drivesInAdapter: 1,
                     title: a.kind == .card ? "Card in \(name)" : a.name, card: a.card, linkSpeed: a.linkSpeed,
                     errors: builtIn ? nil : whole.errors, name: a.name, serial: a.mediumSerial)
                 let group = "disk-\(id)"
@@ -122,7 +128,7 @@ public enum DriveList {
                 id: UInt64(location), kind: .drive, disk: whole.first?.bsdName ?? "", location: location,
                 key: key(physical, mounted, waiting, size: size),
                 adapter: name, usbID: DriveList.hex4(a.vendorID) + ":" + DriveList.hex4(a.productID),
-                capacity: size, mounts: mounts, mountedDisks: up(a.disks), waiting: ready(first), partitionFormat: first.contains(where: \.isLinux) ? "Linux" : nil,
+                capacity: size, mounts: mounts, mountedDisks: up(a.disks), canReturn: back(a.disks), waiting: ready(first), partitionFormat: first.contains(where: \.isLinux) ? "Linux" : nil,
                 // The same drives that the command refuses without --allow-raid-member.
                 inRAIDSet: !a.raidSets.isEmpty || !a.raidMembers.isEmpty || a.disks.contains(where: \.isRAIDSlice),
                 partners: present.filter { $0.locationID != a.locationID && !$0.raidSets.isDisjoint(with: a.raidSets) }.count,

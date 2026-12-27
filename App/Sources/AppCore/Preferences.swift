@@ -35,6 +35,11 @@ public final class Preferences: @unchecked Sendable {        // UserDefaults doe
         get { (defaults.stringArray(forKey: "copies") ?? []).map { URL(fileURLWithPath: $0) } }
         set { defaults.set(newValue.map(\.path), forKey: "copies") }
     }
+    /// Those whose device macOS mounted since, so that it may hold something else by now.
+    public var changedCopies: [URL] {
+        get { (defaults.stringArray(forKey: "changedCopies") ?? []).map { URL(fileURLWithPath: $0) } }
+        set { defaults.set(newValue.map(\.path), forKey: "changedCopies") }
+    }
 
     public var names: DriveDBChoice {
         get {

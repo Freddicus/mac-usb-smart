@@ -49,9 +49,16 @@ import SwiftUI
     /// Then no waiting rescue may go on, just because another one was closed.
     var isQuitting = false
     /// Nothing else can be read now.
-    var isBusy: Bool { job != nil || reading != nil || removingHelper || mounting != nil }
+    var isBusy: Bool { job != nil || reading != nil || removingHelper || movesVolumes }
     /// The device that macOS is mounting for us.
     @Published private(set) var mounting: UInt64?
+    /// The device whose volumes macOS is taking away for us.
+    @Published private(set) var unmounting: UInt64?
+    var movesVolumes: Bool { mounting != nil || unmounting != nil }
+    /// Devices that the user unmounted here, until they leave or something on them is mounted again.
+    @Published private(set) var unmounted = Set<UInt64>()
+    /// Volumes that wouldn't unmount, and what `troubles` says about them.
+    private var stuck: [UInt64: (disks: Set<String>, trouble: Trouble)] = [:]
     /// Tells a mount from one that nobody waits for any more.
     private var mountID = UUID()
     /// Devices that macOS wouldn't mount, until they leave, come up or are tried again.
@@ -236,6 +243,14 @@ import SwiftUI
         }
         // It can take minutes to answer, also after the device was pulled out.
         if let m = mounting, !present.contains(m) { mounting = nil }
+        if let u = unmounting, !present.contains(u) { unmounting = nil }
+        unmounted = unmounted.filter { id in now.contains { $0.drives.contains { $0.id == id && $0.mounts.isEmpty } } }
+        for (id, s) in stuck {
+            let drive = now.flatMap(\.drives).first { $0.id == id }
+            guard drive == nil || s.disks.isDisjoint(with: drive!.mountedDisks) else { continue }
+            if troubles[id] == s.trouble { troubles[id] = nil }
+            stuck[id] = nil
+        }
         for (id, m) in missing {
             let drive = now.flatMap(\.drives).first { $0.id == id }
             guard drive == nil || m.disks.isSubset(of: drive!.mountedDisks) else { continue }
@@ -554,14 +569,14 @@ import SwiftUI
     }
 
     private func offerRescue(_ drive: DriveInfo) {
-        guard canRescue(drive), job == nil, mounting == nil, !removingHelper, !isQuitting else { return }
+        guard canRescue(drive), job == nil, !movesVolumes, !removingHelper, !isQuitting else { return }
         show(RescueModel(drive, reader: reader, copies: copies) { [weak self] in self?.devices.groups().flatMap(\.drives) ?? [] })
     }
 
     /// A new rescue of a device that has one open. The copy of the old one stays on the Mac either way: a second
     /// try can turn out worse than the first. Read directly, the old one can't stay open, because it holds the device.
     func startOver(_ drive: DriveInfo, keepingOpen: Bool) async {
-        guard canRescue(drive), job == nil, mounting == nil, !removingHelper, let old = openRescue(of: drive), !old.isBusy else { return }
+        guard canRescue(drive), job == nil, !movesVolumes, !removingHelper, let old = openRescue(of: drive), !old.isBusy else { return }
         // The new one comes first, or a third one that waits for the device could take it in between.
         offerRescue(drive)
         if !keepingOpen || old.isDirect { await closeRescue(old) }
@@ -632,7 +647,7 @@ import SwiftUI
         }
         new.mayRead = { [weak self, weak new] in
             guard let self, let new else { return false }
-            return !self.isQuitting && self.job == nil && self.mounting == nil && !self.removingHelper && (self.reading == nil || self.reading == new.id)
+            return !self.isQuitting && self.job == nil && !self.movesVolumes && !self.removingHelper && (self.reading == nil || self.reading == new.id)
         }
         new.hasNewer = { [weak self, weak new] in
             guard let self, let new, let drive = new.drive else { return false }
@@ -681,7 +696,7 @@ import SwiftUI
 
     /// Not while something reads this very device.
     func canMount(_ drive: DriveInfo?) -> Bool {
-        guard let drive, offersMount(drive), mounting == nil, !isQuitting, job?.drive.id != drive.id else { return false }
+        guard let drive, offersMount(drive), !movesVolumes, !isQuitting, job?.drive.id != drive.id else { return false }
         return !rescues.contains { $0.id == reading && $0.belongs(to: drive) }
     }
 
@@ -695,7 +710,7 @@ import SwiftUI
     /// only be tried again if the user asks.
     func hasUnfinishedCopy(of drive: DriveInfo) -> Bool {
         rescues.contains { $0.phase != .choosing && $0.belongs(to: drive) && ($0.isDirect ? $0.isLost : ($0.map?.left ?? 0) > 0) }
-            || copies.all().contains { $0.map.left > 0 && $0.map.compare(RescueModel.identity(drive), size: drive.capacity) != .different }
+            || !unfinishedCopies(of: drive).isEmpty
     }
 
     /// The Mount button.
@@ -707,10 +722,7 @@ import SwiftUI
     /// A normal mount, as in Disk Utility. macOS can write to the device then, and may repair it first, so this
     /// is only for when the user asks.
     func mount(_ old: DriveInfo) async {
-        // Its disk number can be another device's by now.
-        func current() -> DriveInfo? {
-            drives.first { $0.id == old.id && $0.disk == old.disk && $0.capacity == old.capacity && $0.name == old.name && $0.serial == old.serial }
-        }
+        func current() -> DriveInfo? { still(old) }
         refresh()
         guard let drive = current(), canMount(drive) else { return }
         let id = UUID()
@@ -719,6 +731,7 @@ import SwiftUI
         refused[drive.id] = nil
         troubles[drive.id] = nil
         rescues.filter { $0.belongs(to: drive) }.forEach { $0.willBeMounted() }
+        unfinishedCopies(of: drive).forEach { copies.set(mayHaveChanged: true, $0.url) }
         var failed: [(volume: WaitingVolume, status: UInt32)] = []
         for volume in drive.waiting {
             let status = await devices.mount(volume.disk)
@@ -737,6 +750,69 @@ import SwiftUI
         let trouble = Trouble(title: no.title, text: no.text)
         troubles[now.id] = trouble
         missing[now.id] = (Set(failed.map(\.volume.disk)), trouble)
+    }
+
+    /// The device, if it is still there. Its disk number can be another one's by now.
+    private func still(_ old: DriveInfo) -> DriveInfo? {
+        drives.first { $0.id == old.id && $0.disk == old.disk && $0.capacity == old.capacity && $0.name == old.name && $0.serial == old.serial }
+    }
+
+    /// Only where Mount can bring everything back: not for a set, a dock with several drives, or the system's own disk.
+    func canUnmount(_ drive: DriveInfo?) -> Bool {
+        guard let drive, !openable(drive).isEmpty, drive.canReturn, !drive.inRAIDSet, drive.drivesInAdapter == 1, !drive.mounts.contains(where: { $0.path == "/" }) else { return false }
+        return !movesVolumes && !isQuitting && job?.drive.id != drive.id
+    }
+
+    func isBeingRead(_ drive: DriveInfo) -> Bool {
+        job?.drive.id == drive.id || rescues.contains { $0.id == reading && $0.belongs(to: drive) }
+    }
+    func canUnplug(_ drive: DriveInfo) -> Bool { unmounted.contains(drive.id) && !isBeingRead(drive) }
+
+    /// Copies of it that aren't finished, also those that no rescue has open.
+    private func unfinishedCopies(of drive: DriveInfo) -> [RescueCopy] {
+        copies.all().filter { $0.map.left > 0 && $0.map.compare(RescueModel.identity(drive), size: drive.capacity) != .different }
+    }
+
+    /// The Unmount button: every volume on the device, as in Disk Utility, and never by force.
+    func unmount(_ old: DriveInfo) async {
+        refresh()
+        guard let drive = still(old), canUnmount(drive) else { return }
+        let id = UUID()
+        mountID = id
+        unmounting = drive.id
+        troubles[drive.id] = nil
+        // macOS may have mounted it while the app wasn't running.
+        unfinishedCopies(of: drive).forEach { copies.set(mayHaveChanged: true, $0.url) }
+        var failed: [String: UInt32] = [:]
+        for disk in drive.mountedDisks.sorted() {
+            let status = await devices.unmount(disk)
+            guard unmounting == drive.id, mountID == id else { return }       // it was pulled out
+            failed[disk] = status
+            refresh()
+            guard unmounting == drive.id, still(old) != nil else { break }
+        }
+        // All or nothing: the volumes that did go are put back, as they were before the click.
+        let inTheWay = still(old).map { d in (names: d.volumes, disks: d.mountedDisks) }
+        if let inTheWay, failed.keys.contains(where: inTheWay.disks.contains) {
+            for disk in drive.mountedDisks.subtracting(inTheWay.disks).sorted() {
+                _ = await devices.mount(disk)
+                guard unmounting == drive.id, mountID == id else { return }
+                refresh()
+                guard unmounting == drive.id, still(old) != nil else { break }
+            }
+        }
+        unmounting = nil
+        defer { refresh() }                      // a rescue may have been waiting
+        guard let now = still(old), let inTheWay else { return }
+        if now.mounts.isEmpty { unmounted.insert(now.id) }
+        // An answer about one that is gone all the same doesn't matter.
+        failed = failed.filter { now.mountedDisks.contains($0.key) }
+        guard !failed.isEmpty else { return }
+        let lost = drive.volumes.filter { !now.volumes.contains($0) }
+        let text = MountText.stillMounted(inTheWay.names, statuses: Array(failed.values), noun: now.kind.noun, lost: lost)
+        let trouble = Trouble(title: text.title, text: text.text)
+        troubles[now.id] = trouble
+        stuck[now.id] = (Set(failed.keys), trouble)
     }
 
     /// What Finder can show now. A read takes the drive's volumes away for a while.

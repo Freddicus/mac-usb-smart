@@ -12,6 +12,8 @@ import MacSmartDevices
     func watch(_ changed: @escaping @MainActor () -> Void)
     /// Asks macOS for a normal mount of one volume. nil once it is mounted, or Disk Arbitration's reason.
     func mount(_ disk: String) async -> UInt32?
+    /// Never forced: macOS refuses while a file on it is open.
+    func unmount(_ disk: String) async -> UInt32?
 }
 
 @MainActor final class USBDevices: DeviceSource {
@@ -40,11 +42,16 @@ import MacSmartDevices
             let url = URL(fileURLWithPath: USBDevices.string(&m.f_mntonname))
             let known = try? url.resourceValues(forKeys: [.volumeNameKey, .volumeUUIDStringKey])
             mounted[String(device.dropFirst(5))] = MountedVolume(name: known?.volumeName ?? url.lastPathComponent, path: url.path,
-                                                                 uuid: known?.volumeUUIDString)
+                                                                 uuid: known?.volumeUUIDString, canReturn: isMountable(String(device.dropFirst(5))))
         }
         var waiting: [String: WaitingVolume] = [:]
         for d in adapters.flatMap(\.disks) where mounted[d.bsdName] == nil && !d.isRAIDSlice { waiting[d.bsdName] = volume(d.bsdName) }
         return DriveList.groups(adapters: adapters, mounted: mounted, waiting: waiting)
+    }
+
+    private func isMountable(_ disk: String) -> Bool {
+        guard let session, let d = DADiskCreateFromBSDName(kCFAllocatorDefault, session, disk), let info = DADiskCopyDescription(d) as? [CFString: Any] else { return false }
+        return info[kDADiskDescriptionVolumeMountableKey] as? Bool == true
     }
 
     /// What macOS already found out about a volume that isn't mounted. nil if it couldn't mount it, because it
@@ -59,11 +66,20 @@ import MacSmartDevices
     }
 
     func mount(_ disk: String) async -> UInt32? {
+        await ask(disk) { DADiskMount($0, nil, DADiskMountOptions(kDADiskMountOptionDefault), $1, $2) }
+    }
+
+    func unmount(_ disk: String) async -> UInt32? {
+        await ask(disk) { DADiskUnmount($0, DADiskUnmountOptions(kDADiskUnmountOptionDefault), $1, $2) }
+    }
+
+    /// Disk Arbitration's callbacks for both have the same shape.
+    private func ask(_ disk: String, _ what: (DADisk, @escaping DADiskMountCallback, UnsafeMutableRawPointer) -> Void) async -> UInt32? {
         guard let session, let d = DADiskCreateFromBSDName(kCFAllocatorDefault, session, disk) else { return UInt32(bitPattern: Int32(kDAReturnNotFound)) }
         final class Answer { let body: (UInt32?) -> Void; init(_ b: @escaping (UInt32?) -> Void) { body = b } }
         return await withCheckedContinuation { go in
             let answer = Unmanaged.passRetained(Answer { go.resume(returning: $0) }).toOpaque()
-            DADiskMount(d, nil, DADiskMountOptions(kDADiskMountOptionDefault), { _, dissenter, answer in
+            what(d, { _, dissenter, answer in
                 Unmanaged<Answer>.fromOpaque(answer!).takeRetainedValue().body(dissenter.map { UInt32(bitPattern: DADissenterGetStatus($0)) })
             }, answer)
         }
