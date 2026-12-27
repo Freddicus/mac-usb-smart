@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>macsmart: get files off a card your Mac won’t open, for free</title>
+<meta name="description" content="A free Mac app from Freddicus Game Studios. It looks for files on flash drives and memory cards that macOS won’t open, checks that they can be read, and reads the health of SATA drives in USB adapters.">
+<meta property="og:title" content="macsmart, a free Mac app from Freddicus Game Studios">
+<meta property="og:description" content="Getting your own files back should never cost you money when it takes no extra hardware.">
+<meta property="og:image" content="https://freddicus.github.io/mac-usb-smart/images/gallery-light.png">
+<meta property="og:url" content="https://freddicus.github.io/mac-usb-smart/">
+<link rel="icon" type="image/png" href="images/freddicus-game-studios.png">
+<style>
+:root {
+  color-scheme: light;
+  --ink: #0b0909; --paper: #fff; --sky: #15a0ff; --shirt: #c42b27; --lens: #f7901e; --steel: #595959;
+  --line: 5px solid var(--ink);
+  --display: "Futura-CondensedExtraBold", "Futura", "Avenir Next Condensed", "Arial Narrow", sans-serif;
+  --text: "Avenir Next", "Avenir", "Segoe UI", system-ui, sans-serif;
+}
+* { box-sizing: border-box; min-width: 0; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 500 1.125rem/1.55 var(--text); }
+main, footer { max-width: 1080px; margin: 0 auto; padding: 0 28px; }
+h1, h2 { font-family: var(--display); font-weight: 800; font-stretch: condensed; line-height: 1.02; margin: 0; text-wrap: balance; }
+h1 { font-size: clamp(2.6rem, 6.4vw, 4.6rem); }
+h2 { font-size: clamp(1.9rem, 4vw, 2.7rem); }
+p { margin: 0; max-width: 36em; }
+p + p, h2 + p { margin-top: .8em; }
+a { color: inherit; text-decoration-thickness: 2px; text-underline-offset: 3px; }
+a:focus-visible { outline: 4px solid var(--lens); outline-offset: 3px; }
+img { display: block; max-width: 100%; height: auto; }
+
+.top { display: grid; grid-template-columns: 210px 1fr; gap: 44px; align-items: center; padding: 44px 0 0; }
+.top p { font-size: 1.25rem; margin-top: 1em; }
+.get { display: flex; flex-wrap: wrap; gap: 14px 24px; align-items: center; margin-top: 26px; }
+.button { background: var(--lens); border: 4px solid var(--ink); padding: 11px 24px; font-weight: 700; text-decoration: none; }
+.button:hover { background: var(--ink); color: var(--paper); }
+
+/* The picture sticks out of its frame, as the hat does in the logo. */
+.frame { background: var(--sky); border: var(--line); margin-top: 120px; padding: 0 34px 40px; }
+.frame figure { margin: -78px auto 0; max-width: 900px; }
+.shot { border: var(--line); background: var(--paper); }
+figcaption { margin-top: 16px; font-weight: 600; }
+
+.cases { margin-top: 84px; display: grid; gap: 64px; }
+.case { display: grid; grid-template-columns: 1fr 1fr; gap: 44px; align-items: center; }
+.case:nth-child(even) .shot { order: -1; }
+
+.straight { background: var(--shirt); color: #fff; border: var(--line); margin-top: 84px; padding: 40px 44px 44px; }
+.straight ul { margin: 22px 0 0; padding: 0; list-style: none; display: grid; grid-template-columns: 1fr 1fr; gap: 24px 44px; }
+.straight b { display: block; font-weight: 700; }
+
+.two { display: grid; grid-template-columns: 1fr 1fr; gap: 52px; margin-top: 84px; }
+ol { margin: 18px 0 0; padding-left: 1.3em; }
+ol li + li { margin-top: .7em; }
+code { font: 600 .88em/1.5 ui-monospace, Menlo, monospace; }
+pre { margin: 14px 0 0; padding: 12px 16px; border: 3px solid var(--ink); overflow-x: auto; }
+
+footer { margin-top: 90px; padding-bottom: 44px; color: var(--steel); font-size: 1rem; }
+footer div { border-top: var(--line); padding-top: 20px; display: flex; flex-wrap: wrap; gap: 8px 28px; }
+
+@media (max-width: 780px) {
+  main, footer { padding: 0 18px; }
+  .top { grid-template-columns: 1fr; gap: 24px; padding-top: 26px; }
+  .top img { width: 130px; }
+  .frame { padding: 0 14px 24px; margin-top: 76px; }
+  .frame figure { margin-top: -40px; }
+  .case, .two, .straight ul { grid-template-columns: 1fr; gap: 24px; }
+  .case:nth-child(even) .shot { order: 0; }
+  .straight { padding: 28px 22px 30px; }
+}
+</style>
+</head>
+<body>
+<main>
+  <header class="top">
+    <a href="https://freddicusgames.com"><img src="images/freddicus-game-studios.png" width="484" height="640" alt="Freddicus Game Studios: a grinning, bearded man with orange glasses and a colander for a hat"></a>
+    <div>
+      <h1>Getting your own files back should never cost you money</h1>
+      <p>Not when it takes no extra hardware. macsmart is a free Mac app that looks for the files on flash drives and memory cards your Mac won’t open. We’re a game studio. We built it because we needed it.</p>
+      <div class="get">
+        <a class="button" href="https://github.com/Freddicus/mac-usb-smart/releases/latest">Download macsmart</a>
+        <a href="https://github.com/Freddicus/mac-usb-smart">See the source on GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <section class="frame">
+    <figure>
+      <img class="shot" src="images/gallery-light.png" width="2160" height="1520" alt="A rescue in macsmart: pictures of the photos that were found on a card, each marked as complete, damaged or deleted">
+      <figcaption>You see what was found, and which files are whole, before you save anything. (An example card, not a real one.)</figcaption>
+    </figure>
+  </section>
+
+  <section class="cases">
+    <div class="case">
+      <div>
+        <h2>“The disk you attached was not readable”</h2>
+        <p>Choose Ignore, not Initialize: initializing erases it. The files are often still there. macsmart can copy the card first, go on where it left off if the card drops out, and look for your files in the copy.</p>
+        <p>It writes nothing to the card.</p>
+      </div>
+      <img class="shot" src="images/offer-light.png" width="2160" height="1520" loading="lazy" alt="A memory card that macOS hasn’t opened, with a Rescue Files button">
+    </div>
+    <div class="case">
+      <div>
+        <h2>A stick you’re not sure about</h2>
+        <p>Flash drives and cards have no standard way to say how they’re doing. So macsmart reads all of it once, and tells you if any part can’t be read. Nothing on it changes.</p>
+        <p>A pass is no promise: they often fail all at once.</p>
+      </div>
+      <img class="shot" src="images/checking-light.png" width="2160" height="1520" loading="lazy" alt="A flash drive being checked: 38% read, and no unreadable areas so far">
+    </div>
+    <div class="case">
+      <div>
+        <h2>An SSD or hard drive in a USB adapter</h2>
+        <p>SATA drives keep notes on their own condition. macsmart reads them through the adapter and says what they mean: healthy, worth watching, or time to copy your data off.</p>
+        <p>The drive goes offline for a few seconds and comes back by itself.</p>
+      </div>
+      <img class="shot" src="images/healthy-light.png" width="2160" height="1520" loading="lazy" alt="A healthy 256 GB SSD, with its age, data written and share of write life used">
+    </div>
+  </section>
+
+  <section class="straight">
+    <h2>Before you count on it</h2>
+    <ul>
+      <li><b>It can’t promise your files.</b> Some are gone, and some come back damaged. macsmart tells you which.</li>
+      <li><b>Sometimes it does take hardware.</b> If the device doesn’t show up at all, a drive clicks, or you couldn’t bear to lose what’s on it, stop and call a recovery service.</li>
+      <li><b>We’ve tested it on what we own.</b> That’s two models of USB adapter, two SSDs, and a handful of sticks and cards, all on macOS 27. <a href="https://github.com/Freddicus/mac-usb-smart#hardware-results">The whole list</a>.</li>
+      <li><b>It isn’t the only tool.</b> Others are free too, and one may suit you better. <a href="https://github.com/Freddicus/mac-usb-smart#other-tools">The ones we know</a>.</li>
+    </ul>
+  </section>
+
+  <section class="two">
+    <div>
+      <h2>Get started</h2>
+      <ol>
+        <li><a href="https://github.com/Freddicus/mac-usb-smart/releases/latest">Download the app</a>, unzip it and move it to Applications. It needs macOS 13 or later.</li>
+        <li>Plug in the drive, stick or card. If macOS offers to initialize it, choose Ignore.</li>
+        <li>The first time, macOS asks you to turn on macsmart’s helper in System Settings. For a drive in a USB adapter, it also asks whether macsmart may use files on a removable volume.</li>
+      </ol>
+      <p style="margin-top:1.1em">With Homebrew:</p>
+      <pre><code>brew install --cask freddicus/tap/macsmart-app</code></pre>
+    </div>
+    <div>
+      <h2>Why it’s free</h2>
+      <p>First we wanted to know how the SSDs in our USB adapters were doing. Then a flash drive started dying. Then a security camera’s memory card wouldn’t open. macsmart did those jobs for us, so here it is for yours.</p>
+      <p>There’s no trial, no account and no ads. It sends nothing anywhere. The source is open under the MIT license, and the app is signed by us and notarized by Apple.</p>
+      <p>If it helped, or didn’t, <a href="https://github.com/Freddicus/mac-usb-smart/issues/new?template=hardware-report.yml">tell us how it went</a>. Then make a backup.</p>
+    </div>
+  </section>
+</main>
+<footer>
+  <div>
+    <span>© 2026 Freddicus Game Studios, LLC</span>
+    <a href="https://freddicusgames.com">Our games</a>
+    <a href="https://github.com/Freddicus/mac-usb-smart">Source and manual</a>
+    <a href="https://github.com/Freddicus/mac-usb-smart/issues">Report a problem</a>
+  </div>
+</footer>
+</body>
+</html>

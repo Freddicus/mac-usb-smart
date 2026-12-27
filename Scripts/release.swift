@@ -420,6 +420,10 @@ let changes = run(["git", "log", range, "--no-merges", "--format=- %s"]).out
 let signerOrg = signer.name.replacingOccurrences(of: "Developer ID Application: ", with: "")
     .replacingOccurrences(of: #" \([A-Z0-9]+\)$"#, with: "", options: .regularExpression)
 let notes = """
+    A free Mac app and command from [Freddicus Game Studios](https://freddicusgames.com). They check the health of SATA drives \
+    in USB adapters, check that flash drives and memory cards can be read, and look for files on ones that won't open. \
+    [What to expect of it](https://github.com/Freddicus/mac-usb-smart#before-you-count-on-it)
+
     ## Install
 
     With Homebrew:

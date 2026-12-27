@@ -1,12 +1,12 @@
 name: Hardware report
-description: You tried macsmart on a Mac, adapter or drive. Tell us how it went, good or bad.
+description: You tried macsmart on a drive, flash drive or memory card. Tell us how it went, good or bad.
 title: "Hardware: <adapter> + <drive>"
 labels: ["hardware report"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for trying it. Reports that say "it worked" are as useful as ones that say it didn't.
+        Thanks for trying it. We can only test on what we own, so this is how we learn what else it works on. Reports that say "it worked" are as useful as ones that say it didn't.
 
         **This page is public.** Leave out serial numbers: `macsmart list`, `--details`, `--json` and `--dump` all show them. The plain `read` report doesn't, except for the adapter serials it prints when the drive is in an AppleRAID set.
   - type: dropdown
@@ -45,16 +45,16 @@ body:
   - type: input
     id: adapter
     attributes:
-      label: USB adapter, dock or enclosure
-      description: The name, and the USB ID from `macsmart list` (it looks like `152d:0578`).
+      label: USB adapter, dock, enclosure or card reader
+      description: The name, and the USB ID from `macsmart list` (it looks like `152d:0578`). For a flash drive, its own.
       placeholder: Insignia NS-PACS2B25, 6655:a578
     validations:
       required: true
   - type: input
     id: drive
     attributes:
-      label: Drive
-      description: Model and size. Say whether it's an SSD or a spinning drive.
+      label: Drive, flash drive or card
+      description: Model and size. For a drive, say whether it's an SSD or a spinning one.
       placeholder: Crucial m4 256 GB SSD
     validations:
       required: true
@@ -68,6 +68,9 @@ body:
         - label: "`sudo macsmart selftest` (short)"
         - label: "`sudo macsmart selftest --extended`"
         - label: Ctrl-C during a self-test
+        - label: "`sudo macsmart check`"
+        - label: "`macsmart rescue`"
+        - label: The Mac app
         - label: Plugged in through a USB 2 port or hub
         - label: The drive is part of an AppleRAID set
   - type: dropdown

@@ -1,0 +1,45 @@
+name: Website
+
+# Publishes site/ to https://freddicus.github.io/mac-usb-smart/. The pictures are the README's.
+# To look at it first: mkdir -p .build/site/images && cp site/* .build/site/ && cp docs/images/* App/Screenshots/*-light.png .build/site/images/
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", "docs/images/**", "App/Screenshots/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      # actions/checkout can't fetch from SHA-256 repositories, see ci.yml.
+      - name: Check out (SHA-256 repository)
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch -q --depth=1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+      - name: Put the pages together
+        run: |
+          mkdir -p out/images
+          cp site/* out/
+          cp docs/images/* App/Screenshots/*-light.png out/images/
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: out
+      - id: deploy
+        uses: actions/deploy-pages@v5
