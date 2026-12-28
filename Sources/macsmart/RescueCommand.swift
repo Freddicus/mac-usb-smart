@@ -8,13 +8,14 @@ import MacSmartDevices
 import MacSmartRescue
 
 func cmdRescue(_ args: ArraySlice<String>) {
-    var name: String?, copyPath: String?, target: String?
+    var name: String?, copyPath: String?, target: String?, inside: String?
     var json = false, byContent = false, lowResolution = false, tryingAgain = false
     var it = args.makeIterator()
     while let a = it.next() {
         switch a {
         case "--copy": guard let v = it.next(), !v.isEmpty else { fail("--copy needs a file name, like card.img", code: 2) }; copyPath = v
         case "--to": guard let v = it.next(), !v.isEmpty else { fail("--to needs a folder", code: 2) }; target = v
+        case "--folder": guard let v = it.next(), !v.isEmpty else { fail("--folder needs a folder on a Linux file system, like home/pi, or / for the top", code: 2) }; inside = v
         case "--try-again": tryingAgain = true
         case "--by-content": byContent = true
         case "--low-resolution": lowResolution = true
@@ -28,6 +29,8 @@ func cmdRescue(_ args: ArraySlice<String>) {
     guard let name else { fail("name a disk, like disk4, or a copy of one, like card.img (see `macsmart list`)", code: 2) }
     let isDevice = isDiskName(name) && !FileManager.default.fileExists(atPath: name)
     if !isDevice, copyPath != nil { fail("--copy goes with a disk. \(name) is a file already", code: 2) }
+
+    if inside != nil, byContent { fail("--folder and --by-content don't go together: files found by content are in no folder", code: 2) }
 
     if tryingAgain, copyPath == nil { fail("--try-again goes with --copy: it tries the places again that are missing from the copy", code: 2) }
 
@@ -79,9 +82,10 @@ func cmdRescue(_ args: ArraySlice<String>) {
     }
 
     let rescue = Rescue(source, direct: direct)
+    if let inside { leave(linuxFolder(inside, of: rescue, label: label, to: folder, json: json)) }
     var items: [RescueItem] = []
     let line = StatusLine()
-    let summary = rescue.search(byContent: byContent || !direct, cancelled: { cancellation.cancelled }, progress: { p in
+    let summary = rescue.search(byContent: byContent || rescue.usuallyByContent, cancelled: { cancellation.cancelled }, progress: { p in
         switch p {
         case .looking: line.show("Looking for files")
         case .checking(let done, let all): line.show("Checking files: \(done) of \(all)")
@@ -102,10 +106,58 @@ func cmdRescue(_ args: ArraySlice<String>) {
         report.summary.unread = rescue.unread
     }
     print(json ? report.renderJSON() : report.render(list: folder == nil), terminator: json ? "\n" : "")
+    if !json, !cancellation.cancelled {
+        for (n, v) in rescue.linux.enumerated() { print("\n" + LinuxReport.top(v, number: rescue.linux.count > 1 ? n + 1 : nil, saving: folder != nil), terminator: "") }
+    }
     if !cancellation.cancelled, report.saved?.ended?.problem == .gone || (direct && summary.unfinished) {
         status("The device stopped responding. Unplug it, wait ten seconds, plug it back in, and use --copy: a copy goes on where it stopped.")
     }
     leave(cancellation.cancelled ? 130 : report.exitCode)
+}
+
+/// Lists one folder of a Linux file system, or saves everything in it.
+private func linuxFolder(_ path: String, of rescue: Rescue, label: String, to target: URL?, json: Bool) -> Int32 {
+    var parts = path.split(separator: "/").map(String.init), volumes = rescue.linux
+    // "2:home/pi" is on the second one.
+    if volumes.count > 1, let first = parts.first, let colon = first.firstIndex(of: ":"), let n = Int(first[..<colon]), volumes.indices.contains(n - 1) {
+        volumes = [volumes[n - 1]]
+        let rest = String(first[first.index(after: colon)...])
+        parts = (rest.isEmpty ? [] : [rest]) + parts.dropFirst()
+    }
+    guard !volumes.isEmpty else {
+        status("macsmart: no Linux file system (ext2, ext3 or ext4) that macsmart can read is on \(label)")
+        return 5
+    }
+    guard let (v, entry) = volumes.lazy.compactMap({ v in v.find(parts).map { (v, $0) } }).first else {
+        status("macsmart: there is no \(path) on \(label), or the way there can't be read. The top: --folder /")
+        return 5
+    }
+    let isTop = parts.isEmpty
+    guard let target else {
+        let list = entry.kind == .folder ? v.list(entry, cancelled: { cancellation.cancelled }) : .init(entries: [entry])
+        print(json ? LinuxReport.json(list, in: parts, name: label) : LinuxReport.render(list, on: v, in: parts, name: label), terminator: json ? "\n" : "")
+        return cancellation.cancelled ? 130 : list.isCut ? 4 : 0
+    }
+    let line = StatusLine()
+    // What is in the folder goes straight into the target.
+    let first = entry.kind == .folder && !isTop ? v.list(entry, cancelled: { cancellation.cancelled }) : .init(entries: [entry])
+    var all = rescue.collect(first.entries, on: v, cancelled: { cancellation.cancelled }) { line.show("Looking for files: \(Fmt.int(UInt64($0)))") }
+    if first.isCut { all.cut.insert(path, at: 0) }
+    line.end()
+    if cancellation.cancelled { return 130 }
+    if let free = (try? target.resourceValues(forKeys: [.volumeAvailableCapacityKey]))?.volumeAvailableCapacity, UInt64(max(0, free)) < all.bytes {
+        status("The files need up to \(Fmt.bytes(all.bytes)), and \(Fmt.bytes(UInt64(max(0, free)))) are free. It stops when the disk is full.")
+    }
+    var report = RescueReport(name: label, items: all.items, summary: .init(volumes: [FoundVolume(span: v.span, format: .ext)], linux: 1, searchedByContent: true))
+    report.saved = rescue.save(all.items, to: target, cancelled: { cancellation.cancelled }) { done, bytes in
+        line.show("Saving: \(done) of \(all.items.count), \(all.bytes == 0 ? 100 : min(100, bytes * 100 / all.bytes))%")
+    }
+    line.end()
+    let notes = LinuxReport.leftOut(all)
+    if json { print(report.renderJSON()); if !notes.isEmpty { status(notes) } } else { print(report.render(list: false) + (notes.isEmpty ? "" : notes + "\n"), terminator: "") }
+    if cancellation.cancelled { return 130 }
+    if report.saved?.ended == nil, all.items.isEmpty { return all.cut.isEmpty ? 0 : 4 }
+    return report.exitCode == 0 && !all.cut.isEmpty ? 4 : report.exitCode
 }
 
 /// Shows one line over and over in a terminal, and now and then a new one elsewhere.

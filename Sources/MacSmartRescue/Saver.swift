@@ -66,7 +66,13 @@ extension Rescue {
         let draft = try NewFile(Rescue.draft(in: folder))
         defer { draft.discard() }
         var missing = false
+        if extents.isEmpty, item.size > item.zeros, item.state == .incomplete { throw SaveProblem.nowhere }
         for e in extents {
+            if e.isHole {
+                try draft.skip(e.length)
+                progress(draft.length)
+                continue
+            }
             var at = e.offset
             while at < e.end {
                 if cancelled() { throw SaveProblem.stopped }
@@ -112,7 +118,7 @@ extension Rescue {
     static func place(_ draft: URL, _ path: [String], _ name: String, _ state: RescueItem.State, in folder: URL) throws -> URL {
         do {
             var dir = folder
-            for part in (state == .damaged || state == .incomplete ? ["Damaged"] : []) + path.prefix(40) { dir = try directory(clean(part), in: dir) }
+            for part in (state == .damaged || state == .incomplete ? ["Damaged"] : []) + path.prefix(LinuxVolume.deepest) { dir = try directory(clean(part), in: dir) }
             let name = clean(name), dot = name.dropFirst().lastIndex(of: ".") ?? name.endIndex
             for n in 1..<100_000 {
                 let url = dir.appendingPathComponent(n == 1 ? name : "\(name[..<dot]) \(n)\(name[dot...])")

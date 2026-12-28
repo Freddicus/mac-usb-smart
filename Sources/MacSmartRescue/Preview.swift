@@ -18,6 +18,8 @@ extension Rescue {
                 var at = r.lowerBound
                 while at < r.upperBound {
                     if cancelled() { throw SaveProblem.stopped }
+                    // What was never written stays a hole here too.
+                    if let next = from.afterHole(at) { at = min(next, r.upperBound); continue }
                     let n = min(1 << 20, r.upperBound - at), w = from.window(offset: at, length: Int(n))
                     if w.gone, isDirect { throw SaveProblem.gone }
                     try file.overwrite(at: at, w.bytes)
@@ -28,6 +30,7 @@ extension Rescue {
                 try copy(0..<end)
                 try copy(size - end..<size)
             } else { try copy(0..<size) }
+            try file.extend(to: size)
             try file.finish(modified: item.date)
         case .clip(let c):
             guard let card = CameraCard(source) else { throw SaveProblem.noPicture }

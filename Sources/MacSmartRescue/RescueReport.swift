@@ -46,7 +46,7 @@ public struct RescueReport: Sendable {
         guard !formats.isEmpty else { return "No file system that macsmart knows." }
         var out = "Holds: " + formats.map(\.format.rawValue).joined(separator: ", ") + "."
         for f in formats where f.format.isEncrypted { out += "\nThe \(f.format.rawValue) volume is encrypted. macsmart can't open it: that takes its password and the program that made it." }
-        let foreign = formats.filter { [.ntfs, .apfs, .hfs, .ext, .coreStorage].contains($0.format) }
+        let foreign = formats.filter { [.ntfs, .apfs, .hfs, .coreStorage].contains($0.format) || $0.format == .ext && s.linux == 0 }
         if !foreign.isEmpty { out += "\nmacsmart can't read the folders of \(foreign.map(\.format.rawValue).joined(separator: ", ")), so files from there have no names." }
         return out
     }

@@ -163,17 +163,27 @@ final class ExtentSource: ByteSource {
         size = at + zeros
     }
 
+    /// Where the hole ends that this place is in.
+    func afterHole(_ offset: UInt64) -> UInt64? {
+        guard offset < filled else { return nil }
+        let i = index(offset)
+        return extents[i].isHole ? starts[i] + extents[i].length : nil
+    }
+    private func index(_ offset: UInt64) -> Int {
+        var low = 0, high = starts.count - 1
+        while low < high { let mid = (low + high + 1) / 2; if starts[mid] <= offset { low = mid } else { high = mid - 1 } }
+        return low
+    }
+
     func read(_ offset: UInt64, _ length: Int) -> Reading {
         guard length > 0 else { return .data([]) }
         guard offset <= size, UInt64(length) <= size - offset else { return .unreadable }
         guard offset < filled else { return .data([UInt8](repeating: 0, count: length)) }
-        var low = 0, high = starts.count - 1
-        while low < high { let mid = (low + high + 1) / 2; if starts[mid] <= offset { low = mid } else { high = mid - 1 } }
-        var out: [UInt8] = [], at = offset, i = low
+        var out: [UInt8] = [], at = offset, i = index(offset)
         let end = min(filled, offset + UInt64(length))
         while at < end {
             let inside = at - starts[i], n = min(extents[i].length - inside, end - at)
-            switch source.read(extents[i].offset + inside, Int(n)) {
+            switch extents[i].isHole ? .data([UInt8](repeating: 0, count: Int(n))) : source.read(extents[i].offset + inside, Int(n)) {
             case .data(let d): if out.isEmpty { out = d } else { out += d }
             case let other: return other
             }

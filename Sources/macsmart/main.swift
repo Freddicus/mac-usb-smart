@@ -152,8 +152,10 @@ usage:
                             The same command again goes on with an unfinished copy.
       --try-again           with --copy: also try the places where the device dropped out before
       --to DIR              save the files there. Existing files are never replaced.
+      --folder PATH         one folder of a Linux file system (ext2, ext3, ext4), like home/pi, or / for
+                            the top: lists it, or with --to saves all that is in it
       --by-content          also look for files that no folder mentions, which reads all of it
-                            (with a copy, that is always done)
+                            (with a copy, that is always done, unless it has a Linux file system)
       --low-resolution      include the small copies that security cameras keep of each recording
       --json                machine-readable result on stdout
 

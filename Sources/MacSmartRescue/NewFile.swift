@@ -11,6 +11,8 @@ public enum SaveProblem: Error, Equatable, CustomStringConvertible, LocalizedErr
     case noPicture
     /// A camera card's index lists it, but its place is empty.
     case nothingThere
+    /// The file system no longer says where its contents are.
+    case nowhere
     case system(String)
     public var description: String {
         switch self {
@@ -21,6 +23,7 @@ public enum SaveProblem: Error, Equatable, CustomStringConvertible, LocalizedErr
         case .gone: return "the device stopped responding"
         case .noPicture: return "it has no complete picture to start from"
         case .nothingThere: return "the card lists it, but there is nothing in its place"
+        case .nowhere: return "where its contents are can't be read"
         case .system(let s): return s
         }
     }
@@ -59,9 +62,22 @@ final class NewFile {
         guard writeAll(fd, buffer) else { throw SaveProblem.current() }
         buffer.removeAll(keepingCapacity: true)
     }
+    /// Zeros at the end. On most disks they take up no room.
+    func skip(_ n: UInt64) throws {
+        try flush()
+        length += n
+        errno = 0
+        guard length < UInt64(Int64.max), ftruncate(fd, off_t(length)) == 0, lseek(fd, 0, SEEK_END) >= 0 else { throw SaveProblem.current() }
+    }
     func overwrite(at offset: UInt64, _ b: [UInt8]) throws {
         try flush()
         guard pwrite(fd, b, b.count, off_t(offset)) == b.count else { throw SaveProblem.current() }
+    }
+    func extend(to size: UInt64) throws {
+        try flush()
+        var st = stat()
+        guard fstat(fd, &st) == 0, size < UInt64(Int64.max) else { throw SaveProblem.current() }
+        if UInt64(st.st_size) < size, ftruncate(fd, off_t(size)) != 0 { throw SaveProblem.current() }
     }
     func finish(modified: Date?) throws {
         try flush()

@@ -13,6 +13,7 @@ public struct FoundVolume: Equatable, Sendable {
     }
     public var span: Span
     public var format: Format
+    public init(span: Span, format: Format) { self.span = span; self.format = format }
 }
 
 enum Partitions {
@@ -20,10 +21,13 @@ enum Partitions {
     static func find(_ source: ByteSource) -> [FoundVolume] {
         var out: [FoundVolume] = []
         for p in table(source) where !out.contains(where: { $0.span.range.overlaps(p.range) }) {
-            out.append(FoundVolume(span: p, format: format(source, p.offset)))
+            var f = format(source, p.offset)
+            if f == .unknown, LinuxVolume.layout(source, p) != nil { f = .ext }                  // by a spare superblock
+            out.append(FoundVolume(span: p, format: f))
         }
         // The device may have been one volume before it was partitioned. That leaves traces outside the first sector.
-        let whole = format(source, 0, firstSectorOnly: out.contains { $0.format != .unknown })
+        var whole = format(source, 0, firstSectorOnly: out.contains { $0.format != .unknown })
+        if whole == .unknown, out.isEmpty, LinuxVolume.layout(source, Span(offset: 0, length: source.size)) != nil { whole = .ext }
         // A stick can be one volume without a table. What looks like its table is then part of the boot sector.
         if whole != .unknown || out.isEmpty { return [FoundVolume(span: Span(offset: 0, length: source.size), format: whole)] }
         return out
@@ -83,7 +87,7 @@ enum Partitions {
         if FAT.Layout(b, offset: at, size: source.size) != nil || FAT.Layout(Array(b[(6 * 512)...]), offset: at, size: source.size) != nil { return .fat }
         if b.matches(32, "NXSB") { return .apfs }
         if b.matches(1024, "H+") || b.matches(1024, "HX") { return .hfs }
-        if b[1080] == 0x53, b[1081] == 0xEF, b.le32(1024) > 0, b.le32(1048) <= 6 { return .ext }
+        if b.matches(1080, [0x53, 0xEF]), b.le32(1024) > 0, b.le32(1048) <= 6 { return .ext }
         if b.matches(88, "CS"), b.le32(8) == 1 || b.le16(8) == 1 { return .coreStorage }
         return .unknown
     }

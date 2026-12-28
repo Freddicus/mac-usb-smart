@@ -51,6 +51,8 @@ public final class Rescue: @unchecked Sendable {
     }
     public struct Summary: Equatable, Sendable {
         public var volumes: [FoundVolume] = []
+        /// How many of them are Linux file systems whose folders can be opened (`Rescue.linux`).
+        public var linux = 0
         /// The start of the file system is gone, but its folders were found.
         public var lostStart = false
         public var searchedByContent = false
@@ -62,8 +64,9 @@ public final class Rescue: @unchecked Sendable {
         /// than it says. A card that holds less than it claims looks like that.
         public var emptyRecordings: [Date] = []
         public var cutRecordings = 0
-        public init(volumes: [FoundVolume] = [], searchedByContent: Bool = false, unfinished: Bool = false) {
+        public init(volumes: [FoundVolume] = [], linux: Int = 0, searchedByContent: Bool = false, unfinished: Bool = false) {
             self.volumes = volumes
+            self.linux = linux
             self.searchedByContent = searchedByContent
             self.unfinished = unfinished
         }
@@ -124,10 +127,31 @@ public final class Rescue: @unchecked Sendable {
         return isDirect ? map.unreadable.union(map.failed).total : map.size - min(map.size, map.done.total)
     }
 
+    private let finding = NSLock()
+    private var found: (volumes: [FoundVolume], linux: [LinuxVolume])?
+    /// Looks at the device the first time that somebody asks.
+    private func find() -> (volumes: [FoundVolume], linux: [LinuxVolume]) {
+        finding.withLock {
+            if let found { return found }
+            let all = Partitions.find(source)
+            let new = (all, all.filter { $0.format == .ext }.compactMap { LinuxVolume(source, $0.span) })
+            // What a device that went away didn't say may be there the next time.
+            if lookout?.isLost != true { found = new }
+            return new
+        }
+    }
+    private var volumes: [FoundVolume] { find().volumes }
+    /// The Linux file systems, to open folder by folder.
+    public var linux: [LinuxVolume] { find().linux }
+    /// Whether to look by content too if nobody said so. With a Linux file system, that is a search for deleted files.
+    public var usuallyByContent: Bool { !isDirect && linux.isEmpty }
+
     private func look(byContent: Bool, cancelled: @escaping () -> Bool, progress: (Stage) -> Void, found: ([RescueItem]) -> Void) -> Summary {
         var out = Summary()
         progress(.looking)
-        out.volumes = Partitions.find(source)
+        let linux = linux
+        out.volumes = volumes
+        out.linux = linux.count
 
         if out.volumes.contains(where: { $0.format == .camera }), let card = CameraCard(source) {
             camera = card
@@ -179,6 +203,9 @@ public final class Rescue: @unchecked Sendable {
             if v.format == .fat || v.format == .exFAT { intact = true }
             add(files)
         }
+
+        // Their files are listed folder by folder, and what isn't in a file is in the free space.
+        if byContent { for v in linux where !cancelled() { covered = covered.union(v.used(cancelled: cancelled)) } }
 
         if byContent, !cancelled() {
             // One pass: starts of files, and folders if there is no file system that knows them.
@@ -270,7 +297,7 @@ public final class Rescue: @unchecked Sendable {
 
     private func there(_ extents: [Span]) -> Bool? {
         var all: Bool? = true
-        for e in extents { switch source.has(e.range) { case false: return false; case nil: all = nil; default: break } }
+        for e in extents where !e.isHole { switch source.has(e.range) { case false: return false; case nil: all = nil; default: break } }
         return all
     }
 
@@ -375,6 +402,48 @@ public final class Rescue: @unchecked Sendable {
     // MARK: Items
 
     private func newID() -> Int { lock.withLock { nextID += 1; return nextID - 1 } }
+
+    /// Of a file in a Linux folder. nil if it isn't one, or is encrypted.
+    public func item(_ e: LinuxVolume.Entry, on v: LinuxVolume, in folder: [String]) -> RescueItem? {
+        guard e.kind == .file, !e.isEncrypted else { return nil }
+        let f = v.file(e, in: folder)
+        var out = item(f, nil)
+        if there(f.extents) == false { out.state = .incomplete }
+        return out
+    }
+
+    /// All files in some folders, with those below them, and single files.
+    public struct Collected: Sendable {
+        public var items: [RescueItem] = []
+        public var links = 0, others = 0, encrypted = 0
+        /// Folders that couldn't be read in full.
+        public var cut: [String] = []
+        public var bytes: UInt64 = 0
+        public var isStopped = false
+    }
+    /// `under`: the folders above, which become folders in the place where it's all saved.
+    public func collect(_ entries: [LinuxVolume.Entry], on v: LinuxVolume, under: [String] = [], cancelled: () -> Bool = { false }, progress: (Int) -> Void = { _ in }) -> Collected {
+        var out = Collected(), waiting = entries.reversed().map { (entry: $0, path: under) }, seen = Set<UInt32>()
+        while let (e, path) = waiting.popLast() {
+            if cancelled() { out.isStopped = true; break }
+            switch e.kind {
+            case .file:
+                if let i = item(e, on: v, in: path) { out.items.append(i); out.bytes = min(out.bytes, 1 << 62) + i.size } else { out.encrypted += 1 }
+                if out.items.count % 1000 == 0 { progress(out.items.count) }
+            case .link: out.links += 1
+            case .other: if e.isDamaged { out.cut.append((path + [e.name]).joined(separator: "/")) } else { out.others += 1 }
+            case .folder:
+                let own = e.inode == LinuxVolume.root.inode ? path : path + [e.name]
+                // A folder is in only one other, unless the card is scrambled.
+                guard seen.insert(e.inode).inserted, own.count - under.count <= LinuxVolume.deepest else { out.cut.append(own.joined(separator: "/")); continue }
+                if e.isEncrypted { out.encrypted += 1; continue }
+                let l = v.list(e, cancelled: cancelled)
+                if l.isCut { out.cut.append(own.joined(separator: "/")) }
+                waiting += l.entries.reversed().map { ($0, own) }
+            }
+        }
+        return out
+    }
 
     private func item(_ f: FoundFile, _ e: Examined?) -> RescueItem {
         RescueItem(id: newID(), kind: FileType.kind(ofName: f.name), name: f.name, folder: f.folder, date: e?.date ?? f.modified, size: f.size,
