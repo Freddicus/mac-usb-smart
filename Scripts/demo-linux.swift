@@ -20,7 +20,7 @@ let home: Node = .folder([
     ("backup.sh", .text("#!/bin/sh\nrsync -a ~/greenhouse /mnt/shelf\n")),
     ("door-sensor.py", .size(6_204)),
     ("notes.txt", .text("Water on Tuesdays.\nThe left fan sticks. Tap it.\n")),
-    ("timelapse-june.mp4", .size(612_330_118)),
+    ("timelapse.mp4", .size(612_330_118)),
     ("webcam", .link("/var/lib/webcam")),
     ("wiring.png", .size(944_108)),
     (".bash_history", .size(9_120)), (".bashrc", .size(3_523)), (".config", .folder([("settings", .text("quiet=yes\n"))])), (".profile", .size(807)),
@@ -71,5 +71,11 @@ put(1024 + 120, Array("rootfs".utf8))
 for (k, v) in [3, 4, 5].enumerated() { put(2048 + k * 4, number(v, 4)) }
 for k in 0..<nextBlock - 1 { b[3 * 1024 + k / 8] |= 1 << UInt8(k % 8) }
 for k in 0..<nextInode - 1 { b[4 * 1024 + k / 8] |= 1 << UInt8(k % 8) }
-do { try Data(b).write(to: target) } catch { die("\(error)") }
+do {
+    try Data(b).write(to: target)
+    // As big as a real card. The rest is a hole, so it takes no room.
+    let file = try FileHandle(forWritingTo: target)
+    try file.truncate(atOffset: 31_400_000_000)
+    try file.close()
+} catch { die("\(error)") }
 print(target.path)

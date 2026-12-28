@@ -13,7 +13,9 @@ We make games. We built macsmart because we needed it: first to see how the SSDs
 | What you have | What macsmart does |
 |---|---|
 | A flash drive or card that macOS won't open | Looks for the files on it, tells you which ones are whole, and saves the ones you choose. [More](#rescue-files-from-a-card-that-wont-open) |
+| A Raspberry Pi card, or another one from Linux | Shows the folders on it that macOS can't read, and saves what you choose. [More](#linux-cards) |
 | A flash drive or card you aren't sure about | Reads all of it once, and tells you if any part can't be read. [More](#flash-drives-and-memory-cards) |
+| A card or drive that still works | Makes an image of it, for the day it doesn't. [More](#make-an-image-while-it-works) |
 | A SATA drive in a USB adapter | Reads the drive's own health data (SMART) and says what it means. [More](#drive-health) |
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/healthy-dark.png"><img src="App/Screenshots/healthy-light.png" alt="The macsmart app: a healthy 256 GB SSD, with its age, data written and share of write life used" width="100%"></picture>
@@ -58,9 +60,10 @@ The app lists every drive in a USB adapter, every flash drive and every memory c
 <picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/checking-dark.png"><img src="App/Screenshots/checking-light.png" alt="A flash drive being checked: 38% read, and no unreadable areas so far" width="49%"></picture>
 <picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/offer-dark.png"><img src="App/Screenshots/offer-light.png" alt="A memory card that macOS hasn't opened, with a Rescue Files button" width="49%"></picture>
 <picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/gallery-dark.png"><img src="App/Screenshots/gallery-light.png" alt="A rescue: pictures of the photos that were found, and whether each one is complete, damaged or deleted" width="49%"></picture>
+<picture><source media="(prefers-color-scheme: dark)" srcset="App/Screenshots/folders-dark.png"><img src="App/Screenshots/folders-light.png" alt="The home folder on a Raspberry Pi card, with its folders, files, dates and sizes" width="49%"></picture>
 
 - **It needs your permission twice, the first time.** Reading a drive needs root, so the app comes with a small helper, and macOS asks you to turn it on in System Settings, under Login Items & Extensions. macOS then asks whether macsmart may use files on a removable volume, because that is what it takes a drive in a USB adapter for.
-- **The helper has no drive code of its own.** It runs the same `macsmart` command that ships in the app, for exactly five things: a read, a short self-test, an extended one, a read check, and handing out a device's bytes for a rescue. What those bytes mean is worked out in the app, not as root. It only listens to this app, which macOS checks by its signature, and it quits when it has nothing to do.
+- **The helper has no drive code of its own.** It runs the same `macsmart` command that ships in the app, for exactly five things: a read, a short self-test, an extended one, a read check, and handing out a device's bytes for a rescue or an image. What those bytes mean is worked out in the app, not as root. It only listens to this app, which macOS checks by its signature, and it quits when it has nothing to do.
 - **It keeps your reports,** in `~/Library/Application Support/macsmart/Reports` unless you choose another folder in Settings, so it knows a drive again when you plug it back in, in any adapter. (A drive without partitions or a mounted volume has to be read again first.) Each one is a folder that `macsmart show` can read too. macsmart doesn't send them anywhere. Settings (Command-comma) can also clear them, which moves them to the Trash.
 - **Attribute names** come from smartmontools here too, if you have it: `brew install smartmontools`. In Settings you can choose another `drivedb.h`, or generic names only.
 - **Drives with a mounted volume** can be opened in Finder from the toolbar, the Drive menu, or by right-clicking them in the sidebar.
@@ -87,8 +90,41 @@ macsmart rescue card.img                                    # list what is on a 
 - **What it finds:** files in FAT and exFAT, also when their table of contents is gone, deleted files whose place is still intact, and recordings from security cameras that use a format of their own (one kind, so far). It then looks for photos, videos, documents and archives by their content. Without a copy, that last step needs `--by-content`, because it reads the whole device.
 - **It says what is whole.** Only a file that was read in full and is in order from its start to its end is called complete. The others are damaged, incomplete, or not checked when macsmart has no test for that kind of file. Damaged and incomplete ones are saved in a folder of their own.
 - **What it can't do:** open encrypted volumes, or put together a file that was stored in pieces when the table of contents is gone. It doesn't repair the card.
+- **A Linux file system** is shown as folders instead, see [below](#linux-cards).
 - **Afterwards, don't trust the device.** If it dropped out or had places that couldn't be read, stop using it.
 - **When to stop and call a recovery service:** the device doesn't show up at all, a hard drive clicks or grinds, or you couldn't bear to lose what's on it. That takes hardware and hands we don't have, and every further attempt can make it worse.
+
+## Linux cards
+
+macOS shows only the small `boot` part of a Raspberry Pi card, and nothing at all of many other Linux disks. macsmart reads ext2, ext3 and ext4, the usual Linux file systems. In the app, click **Linux Files…** on the card's page. It opens at the home folder and reads each folder as you open it, straight from the card, so you don't need a copy first. What macOS has mounted stays mounted.
+
+```sh
+sudo macsmart rescue disk4 --folder /                          # the top
+sudo macsmart rescue disk4 --folder home/pi                    # one folder
+sudo macsmart rescue disk4 --folder home/pi --to ~/Rescued     # everything in it
+```
+
+- **It only reads.** A card that was pulled out without a shutdown has its last changes in a journal. macsmart reads them from there and doesn't touch the card, where Linux would repair it first.
+- **Saving a folder** takes everything in it, hidden files too. Links are left out, because they only point to other files, and macsmart says how many there were. Owners and permissions don't come along.
+- **Upper and lower case:** Linux can have `Notes` and `notes` side by side, and most Mac disks can't. The second one gets a number.
+- **Deleted files** aren't in the folders. **Search All of It**, or `--by-content`, looks for photos, videos and documents in the space that is free.
+- **What it can't do:** Btrfs, XFS, LVM, Linux RAID, and anything encrypted.
+- **How far we've tried it:** on a card from a Raspberry Pi with about a million files, and on images that Linux's own tools made, file by file. That isn't every way that people format a disk.
+
+## Make an image while it works
+
+Cards and sticks often fail all at once. An image is one file with every byte of such a device, which programs like Raspberry Pi Imager can write to a new one. macsmart itself never writes one back. In the app it's **Create Image…** on the device's page and in the Drive menu.
+
+```sh
+sudo macsmart image disk4 pi-card.img
+```
+
+- **Its volumes are unmounted meanwhile,** if macOS could write to them, and mounted again when it's over. Otherwise the image could mix older and newer data. If a file on it is open, nothing happens and macsmart says so.
+- **It says plainly if something is missing.** Then a second file, ending in `.macsmart`, stays beside the image and says which parts couldn't be read. An image without that file has every byte.
+- **It needs up to as much room as the device is big,** also if the device is almost empty. Parts that hold only zeros take none.
+- **Stopping it** usually means starting over: once macOS has mounted the device again, the rest may not fit to the first part. In the app you can go on for as long as its page stays open.
+- **For a failing device, use `rescue --copy`** instead. It goes on after a dropout.
+- **It isn't offered** for the drives of a RAID set, or in the app for docks with several drives.
 
 ## Flash drives and memory cards
 
@@ -150,6 +186,8 @@ macsmart show ~/m4               # report from saved pages, no root
 sudo macsmart selftest           # have the drive test itself (--extended for the full test)
 sudo macsmart check disk4        # read a whole flash drive, card or drive once
 sudo macsmart rescue disk4 --copy card.img --to ~/Rescued   # get files off one that macOS can't open
+sudo macsmart rescue disk4 --folder home/pi                 # look into a folder on a Linux card
+sudo macsmart image disk4 card.img                          # one file with every byte of it
 ```
 
 **What happens to your volumes:** `read` and `selftest` unmount the drive's volumes first, the same polite unmount Finder's Eject does. While the tool runs, the drive is gone from macOS. Afterwards, the tool waits for the volumes to come back and mounts any that macOS didn't. Use `--no-unmount` to refuse instead. Ctrl-C, or closing the terminal, at any point still puts the volumes back.
@@ -173,7 +211,7 @@ sudo macsmart rescue disk4 --copy card.img --to ~/Rescued   # get files off one 
 
 **Docks with several drives:** only the first drive an adapter offers is read. The report says so when there are others.
 
-**Exit codes:** 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage, 77 when macOS's privacy settings deny access to the drive. After `check`: 0 when all of it could be read, 4 when some of it couldn't, 5 when it didn't finish, 130 when you stopped it. After `rescue`: 0 when all that was found is fine, 4 when something is damaged or unreadable, 5 when it didn't finish, 1 when a file couldn't be written, 130 when you stopped it.
+**Exit codes:** 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage, 77 when macOS's privacy settings deny access to the drive. After `check`: 0 when all of it could be read, 4 when some of it couldn't, 5 when it didn't finish, 130 when you stopped it. After `rescue`: 0 when all that was found is fine, 4 when something is damaged or unreadable, 5 when it didn't finish, 1 when a file couldn't be written, 130 when you stopped it. After `image`: 0 when every byte is in it, 4 when some of it couldn't be read, 5 when it didn't finish, 130 when you stopped it.
 
 ## Other tools
 
@@ -220,7 +258,7 @@ Not yet tested: other bridge chips (ASMedia, VIA, Realtek SATA, other JMicron mo
 ## Known gaps
 
 - Flash drives and memory cards: no health data, and no test for fake capacity (see [above](#flash-drives-and-memory-cards)).
-- Rescue: FAT, exFAT and one camera format. NTFS, APFS, HFS+ and ext4 are only named, and searched by content. No encrypted volumes.
+- Rescue: FAT, exFAT, ext2, ext3, ext4 and one camera format. NTFS, APFS and HFS+ are only named, and searched by content. No encrypted volumes, no Btrfs or XFS.
 - Self-tests: only the short and extended ones, and the volumes stay unmounted while they run.
 - Standard SAT only. Bridges that need vendor commands, or only support ATA PASS-THROUGH (12), report that IDENTIFY failed.
 - No UAS task-management recovery. A timeout ends the session.
@@ -232,7 +270,7 @@ Ideas, roughly in order, without dates or promises: we're a game studio first. m
 
 - **Error log.** A read-only log page, so it fits the rules.
 - **More bridges.** ASMedia, JMicron and Realtek SATA bridges, and the USB 2 (Bulk-Only) path, need testing on real hardware. Results go in the table above.
-- **Rescue from Linux file systems.** Files with their names and folders from ext4 first, which most Linux computers and many Raspberry Pi cards use, and maybe Btrfs and XFS later. As with FAT and exFAT, macsmart would read them itself: the tools that Homebrew has for this are GPL, need Linux, or can write.
+- **More Linux file systems.** Maybe Btrfs and XFS.
 - **NVMe in USB enclosures.** Realtek RTL9210 and JMicron JMS583 bridges pass NVMe health data through vendor commands. It's a bigger piece of work.
 - **Watching.** A `launchd` job that checks drives on a schedule and notifies when a verdict gets worse.
 

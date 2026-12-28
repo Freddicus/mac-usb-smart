@@ -101,7 +101,7 @@ flowchart LR
 - Every command must pass `ReadOnlyPolicy.check` before it is sent. Allowed: TEST UNIT READY, INQUIRY, REQUEST SENSE, and ATA PASS-THROUGH (16) carrying IDENTIFY DEVICE, SMART READ DATA, SMART READ THRESHOLDS, SMART READ LOG (the self-test log only), SMART RETURN STATUS or READ LOG EXT, with data-in or no data.
 - `selftest` may send three more: start a short test, start an extended test, and stop the test. They're compared byte for byte, because their neighbours run other kinds of test. `read` can't send them.
 - The tests check that writes, SECURITY ERASE, every other SMART self-test or off-line command, PIO-out and malformed CDBs are refused.
-- macOS may still write to a device when it mounts or unmounts it, as it always does. `read` and `selftest` need an unmount, and the app has buttons for both. `check` and `rescue` leave that alone.
+- macOS may still write to a device when it mounts or unmounts it, as it always does. `read` and `selftest` need an unmount, and the app has buttons for both. `image` unmounts volumes that macOS could write to, and mounts them again. `check` and `rescue` leave that alone, except that a copy of a card in the app does it as `image` does, if a part of the card is mounted.
 
 ## The report
 
@@ -165,7 +165,8 @@ flowchart TB
         selft["SelfTestCommand.swift<br/>selftest: start, follow, stop"]
         chk["CheckCommand.swift<br/>check: read it all through macOS"]
         resc["RescueCommand.swift<br/>rescue: get files off a device or a copy"]
-        srv["ServeCommand.swift<br/>serve: a device's bytes, as root"]
+        img["ImageCommand.swift<br/>image: one file with every byte"]
+        srv["ServeCommand.swift, OpenDisk.swift<br/>serve: a device's bytes, as root"]
         vol["Volumes.swift<br/>unmount / remount<br/>(Disk Arbitration)"]
         cap["CapturedAdapter.swift<br/>capture, interface, release"]
         botT["BOTTransport.swift"]
@@ -178,7 +179,7 @@ flowchart TB
     subgraph rescue["MacSmartRescue (pure Swift, unit tested)"]
         src["ByteSource.swift, Serve.swift<br/>bytes, from anywhere"]
         cpy["Copier.swift, DeviceCopy.swift<br/>copying in the gentlest order"]
-        fnd["FAT, ExFAT, Camera, FileCheck<br/>find files, and see if they are whole"]
+        fnd["FAT, ExFAT, Ext, Camera, FileCheck<br/>find files, and see if they are whole"]
         sav["Rescue.swift, Saver.swift<br/>the search, and saving"]
     end
     subgraph core["MacSmartCore (pure Swift, unit tested)"]
@@ -205,6 +206,9 @@ flowchart TB
     main --> selft --> stest
     main --> chk --> rchk
     main --> resc -->|"starts, then gives up root"| srv --> src
+    main --> img --> srv
+    img --> vol
+    img --> cpy
     resc --> cpy --> src
     resc --> sav --> fnd --> src
     reg --> kind

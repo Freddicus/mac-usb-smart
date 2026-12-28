@@ -1,6 +1,6 @@
 # Mount: a plain Mount button for what isn't mounted
 
-Design for the version after 1.6.0. Status: approved and built on 2026-12-27. The maintainer tried Mount on a real flash drive the same day, and it works. Unmount was asked for after that (see the end); it was tried on disk images, also with two partitions and one of them in use.
+Design for the version after 1.6.0. Status: approved and built on 2026-12-27. The maintainer tried Mount on a real flash drive the same day, and it works. Unmount was asked for after that (see the end); it was tried on disk images, also with two partitions and one of them in use, and by the maintainer on a real flash drive, where it works.
 
 Lines marked *(my call)* were settled by Claude while writing. The rest was agreed in conversation.
 

@@ -40,8 +40,12 @@ struct MadeExt {
         b.replaceSubrange(MadeExt.at(n)..<MadeExt.at(n) + 256, with: i)
     }
     static func extents(_ e: [(at: Int, block: Int, count: Int)], depth: Int = 0) -> [UInt8] {
-        joined([0x0A, 0xF3], little(e.count, 2), little(4, 2), little(depth, 2), little(0, 4))
-            + e.flatMap { depth == 0 ? little($0.at, 4) + little($0.count, 2) + little(0, 2) + little($0.block, 4) : little($0.at, 4) + little($0.block, 4) + little(0, 4) }
+        var out: [UInt8] = joined([0x0A, 0xF3], little(e.count, 2), little(4, 2), little(depth, 2), little(0, 4))
+        for x in e {
+            if depth == 0 { out += joined(little(x.at, 4), little(x.count, 2), little(0, 2), little(x.block, 4)) }
+            else { out += joined(little(x.at, 4), little(x.block, 4), little(0, 4)) }
+        }
+        return out
     }
     static func line(_ n: Int, _ name: String, _ length: Int, kind: Int = 1) -> [UInt8] {
         let x = joined(little(n, 4), little(length, 2), [UInt8(name.utf8.count), UInt8(kind)], Array(name.utf8))
@@ -133,7 +137,8 @@ private func whole(_ s: Bytes, _ v: LinuxVolume, _ path: String...) throws -> [U
     m.inode(12, mode: 0x81A4, size: 5 * 1024 + 1000, map: MadeExt.extents([(0, 700, 0), (5, 701, 0)], depth: 1))
     m.folder(2, 100, [(12, "sparse")])
     let (s, v) = try open(m)
-    #expect(try whole(s, v, "sparse") == x + [UInt8](repeating: 0, count: 4096) + y)
+    let gap = [UInt8](repeating: 0, count: 4096), all: [UInt8] = joined(x, gap, y)
+    #expect(try whole(s, v, "sparse") == all)
     // Saved, it has the same contents.
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-ext-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -141,16 +146,17 @@ private func whole(_ s: Bytes, _ v: LinuxVolume, _ path: String...) throws -> [U
     let item = try #require(r.item(entry, on: v, in: ["a"]))
     let saved = r.save([item], to: dir)
     #expect(saved.saved.map(\.state) == [.notChecked])
-    #expect(try Data(contentsOf: dir.appendingPathComponent("a/sparse")) == Data(x + [UInt8](repeating: 0, count: 4096) + y))
+    #expect(try Data(contentsOf: dir.appendingPathComponent("a/sparse")) == Data(all))
     let look = try r.preview(item, in: dir, sketch: false)
-    #expect(try Data(contentsOf: look) == Data(x + [UInt8](repeating: 0, count: 4096) + y))
+    #expect(try Data(contentsOf: look) == Data(all))
 }
 
 @Test func smallFilesAndFoldersLiveInTheInode() throws {
     var m = MadeExt(incompatible: 0x8042)
     let x = content(7, 85)
     // The name of the attribute that has the rest, at the end of the inode.
-    let tail = little(0xEA02_0000, 4) + [4, 7] + little(40, 2) + little(0, 4) + little(25, 4) + little(0, 4) + Array("data".utf8) + little(0, 4) + [UInt8](repeating: 0, count: 16) + Array(x[60...])
+    let head: [UInt8] = joined(little(0xEA02_0000, 4), [4, 7], little(40, 2), little(0, 4), little(25, 4), little(0, 4))
+    let tail: [UInt8] = joined(head, Array("data".utf8), little(0, 4), [UInt8](repeating: 0, count: 16), Array(x[60...]))
     m.inode(12, mode: 0x81A4, size: 85, flags: 0x1000_0000, map: Array(x[..<60]), tail: tail)
     m.inode(13, mode: 0x41ED, size: 60, flags: 0x1000_0000, map: little(2, 4) + MadeExt.folder([(12, "inside")], block: 56))
     m.folder(2, 100, [(13, "small")])
@@ -291,7 +297,7 @@ private func tag(_ block: Int, _ flags: Int) -> [UInt8] {
     let sum = r.search(byContent: true) { found += $0 }
     #expect(sum.searchedByContent)
     #expect(found.count == 1)
-    if case .file(let e)? = found.first?.place { #expect(e.first?.offset == 3000 * 1024) }
+    if case .file(let e)? = found.first?.place { #expect(e.first?.offset == UInt64(3000 * 1024)) }
 }
 
 @Test func anythingAtAllIsSurvivedInALinuxVolume() throws {

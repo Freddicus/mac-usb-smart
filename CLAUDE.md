@@ -10,6 +10,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 .build/release/macsmart list
 .build/release/macsmart show Tests/MacSmartCoreTests/Fixtures/crucial-m4 [--details | --json]
 .build/release/macsmart rescue some-copy.img      # no root
+.build/release/macsmart rescue some-copy.img --folder /   # its Linux folders
 ```
 
 - **`read` needs root, and Claude can't run sudo.** Ask the user to run it, typing `! <command>` so the output lands in the conversation. Give the exact command, including `cd ~/git-projects/mac-usb-smart &&`.
@@ -22,9 +23,10 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
   - Never add a data-out path, or a command that writes, erases or changes settings, without the user explicitly asking.
   - `selftest` is the command's one exception, which the user asked for on 2026-12-22. It may start a short or extended self-test and stop it. Those three commands need `allowSelfTests` on the transport, which only `SelfTestCommand.swift` sets. `read` must never start a test. Don't add captive, selective, conveyance or vendor tests.
   - **Mount is the app's exception,** which the user asked for on 2026-12-27: it asks macOS for a normal mount, after which macOS may write to the drive. Only when the user clicks Mount, never by itself, and with no other options, repairs or force. macsmart still writes nothing itself. **Unmount** (asked for the same day) is its counterpart: a normal unmount of all the device's volumes, only on a click, never forced, and only where Mount can bring everything back (no RAID set, no dock with several drives, not the system's disk, no EFI partition). If one volume is in use, the others are mounted again as they were. See `docs/superpowers/specs/2026-12-27-mount-design.md`.
+  - **Create Image unmounts too** (asked for on 2026-12-27, `AppModel.takeOffline` and `ImageCommand.swift`): only volumes that macOS could write to, never forced, and every way out mounts them again (`comeBack`, `restoreVolumes`). Copying a card with a Linux partition in the app does the same. macsmart never writes an image to a device. See `docs/superpowers/specs/2026-12-27-linux-and-images-design.md`.
   - Every CDB goes through `ReadOnlyPolicy.check` (`Sources/MacSmartCore/Commands.swift`). A new command needs a policy entry and a refusal test for its dangerous neighbours.
   - UAS never opens the data-out pipe.
-- **`check` only reads, through macOS** (`Sources/macsmart/CheckCommand.swift`). It opens `/dev/rdiskN` with `O_RDONLY`, sends no USB command, captures nothing and unmounts nothing. It takes only disks from `storageDevices()`, never an internal one. Never add a write test, not even for fake capacity.
+- **`check` only reads, through macOS** (`Sources/macsmart/CheckCommand.swift`). It opens `/dev/rdiskN` with `O_RDONLY` (`OpenDisk`), sends no USB command, captures nothing and unmounts nothing. It takes only disks from `storageDevices()`, never an internal one. Never add a write test, not even for fake capacity.
 - **`serve` only reads too** (`Sources/macsmart/ServeCommand.swift`). It opens the disk like `check`, and answers one request: the bytes at an offset. Never give it another request, a path or an output.
 - **Never call a flash drive or a card healthy.** It has no health data, and a passed check is "all of it could be read".
 - **Swift only** for anything that stays in the repo. No Python, not even for scripts. Throwaway helpers outside the repo can be anything.
@@ -43,10 +45,12 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **Every dropout costs somebody a replug.** So the places where a device disappeared are tried again only when the user asks (`tryingAgain`), and the tests count the replugs.
 - **An image that isn't raw must be refused** (`PackedImage`), or it looks like an empty card. Files that were just saved are reopened with `asIs`: they may well be ZIPs.
 - **Only a complete file may hide what is inside it.** Anything doubtful can lie over whole files that were written there later.
+- **An image is "ready" only with every byte, all from one time** (`DeviceCopy.finishAsImage`). If macOS had the device mounted between two parts, the copy is `isMixed` for good, and is never called ready.
+- **A Linux file system is read folder by folder** (`Ext.swift`): a card can hold a million files, so nothing lists them all. The journal of a card that wasn't shut down is applied in memory only. Its files aren't searched by content, only the free space is. No code from e2fsprogs or the kernel (GPL).
 - **Never hold `DeviceCopy`'s state lock while asking the device.** A read can hang for minutes, and the app's main thread needs the state.
 - **Without a serial number, only the user can tell** whether a device is the one a copy is of. Ask before going on (`RescueModel.resume`), or two cards end up in one image.
 - **Test images are made in the tests.** Nothing from anyone's card goes in the repo, and that includes names, times and pictures.
-- **No GPL code** (PhotoRec, TestDisk). The camera format was worked out from a card; the design has it.
+- **No GPL code** (PhotoRec, TestDisk, e2fsprogs). The camera format was worked out from a card; the design has it.
 - **To try the root part without root:** a debug build with `MACSMART_CHECK_IMAGE=diskN MACSMART_CHECK_SIZE=bytes`, for an image attached with `hdiutil attach -nomount -readonly -imagekey diskimage-class=CRawDiskImage FILE`.
 - **Design:** `docs/superpowers/specs/2026-12-23-rescue-design.md`.
 
@@ -61,6 +65,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **The helper updates by build number.** `CFBundleVersion` differs in every build, and the app registers the helper again when the running one has another number.
 - **For a rescue,** the app makes a socket pair and passes one end to the helper as a `FileHandle`; the helper gives it to `macsmart serve` as standard input and output. `serve` ignores SIGINT, so such a job is stopped with SIGTERM.
 - **The demo's rescue screens** (`offer`, `choice`, `copying`, `gone`, `keeps`, `gallery`, `list`, `saved`, `direct`, `again`) need a card image in `MACSMART_IMAGE`. `swift Scripts/demo-card.swift .build/demo-card.img` draws one.
+- **The demo's screens for images and Linux cards** are `imaging`, `imaged`, `imagegap`, `imagebusy`, `linuxcard` and `folders`. The last one needs an image from `swift Scripts/demo-linux.swift .build/demo-linux.img`.
 - **The demo's screens for what isn't mounted** are `unmounted`, `mounting`, `refused`, `locked` and `linux`, and `inuse` for a stick that macOS wouldn't unmount; `offer` is the one that macOS doesn't know.
 - **Any number of rescues can be open, but only one reads a device** (`AppModel.reading`), because the helper does one job at a time. A rescue asks `mayRead` before it connects, touches no line but its own, and never opens a copy that another one has open (`isOpen`). Of several rescues of one device, only the one that began last goes on by itself after a replug (`isSetAside`).
 - **Rescue copies** are listed in `Preferences.copies`. Only an image with our map beside it may be thrown away, and only into the Trash.
@@ -88,6 +93,7 @@ swift test                    # Swift Testing; all of MacSmartCore, including re
 - **Every exit path after an unmount must release held adapters and call `restoreVolumes()`.** `fail()` and `exitIfCancelled()` already do both. Don't add an `exit()` that skips them, and add an `exitIfCancelled()` checkpoint around any new slow step before or after capture.
 - **An unmount we stop waiting for can still finish later.** Until it does, the volume still looks mounted. `VolumeRestorer` waits for Disk Arbitration's answer before it calls a volume back.
 - **A stalled data phase can end with a good status and missing data.** Keep the short page: `DriveReport.build` reports it, and won't call the drive healthy if it was IDENTIFY, SMART data or thresholds. A short Device Statistics page is only listed as a problem, because the log is optional and some adapters may not pass it through.
+- **macOS cuts off an open raw disk** when a file system that covers all of it (a stick without a partition table) is mounted or unmounted: every read fails with EIO, like a bad place, and `fstat` with EBADF. `OpenDisk` opens the same disk again, going by its registry ID. Always read through it.
 - **Drives keep the two self-test logs unevenly.** The Transcend SSD220S leaves the test type and the checksum out of the standard log (0x06), and its extended log (0x07) is sound but doesn't last: Linux saw two extended tests in it on 2026-12-21, and six power cycles later only one entry was left, with the hours but no type or result. An entry like that is never shown as passed. The Crucial m4 claims 3,449 sectors for the extended log, and its standard one is right. So the extended log is read only when the standard one is unusable or empty.
 - **The self-test status byte lies at first.** Right after a start it can still show how the previous test ended. `SelfTestMonitor` counts a result only from a new log entry, once the test was seen running, or if the byte changed and stayed changed for 10 s.
 - **During a self-test, the first Ctrl-C must not abort transfers** (`Cancellation.hold`), or the stop command could never be sent. A second Ctrl-C does abort them.

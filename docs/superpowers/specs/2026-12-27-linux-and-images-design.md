@@ -1,6 +1,6 @@
 # Files from Linux cards, and Create Image
 
-Design for the version after 1.7.0. Status: being built on the branch `linux-and-images`. The maintainer asked for both on 2026-12-27, saw the first outline, asked whether the app couldn't show the Linux file system live, and made a copy of a Raspberry Pi card to test with. Lines marked *(my call)* were settled by Claude while writing.
+Design for the version after 1.7.0. Status: built on the branch `linux-and-images`, and not released. The maintainer asked for both on 2026-12-27, saw the first outline, asked whether the app couldn't show the Linux file system live, and made a copy of a Raspberry Pi card to test with. Lines marked *(my call)* were settled by Claude while writing.
 
 ## Why
 
@@ -41,7 +41,7 @@ About 1,035,000 files, 827,000 of them under `/home`; 55 of 64 GB in use; nothin
 
 **Volumes that macOS could write to are unmounted first,** and mounted again when it is over, however it ends. Otherwise old and new data would mix. If one is in use, nothing happens and the page says so. A volume that is mounted read-only, like that of a card with its lock switch on, can stay.
 
-**It is a copy like that of a rescue:** it goes on after a replug, notes what couldn't be read, and can be finished later. When every byte was read, the notes beside it go, and what is left is one file. If something couldn't be read, the notes stay, and the page says plainly that it isn't a complete image.
+**It is a copy like that of a rescue:** it goes on after a replug and notes what couldn't be read. But once macOS had the device mounted in between, its parts may not fit together, and it is never called ready. The command doesn't go on with such an image at all; the app asks first. *(my call)* When every byte was read, the notes beside it go, and what is left is one file. If something couldn't be read, the notes stay, and the page says plainly that it isn't a complete image.
 
 **In the app:** *Create Image…* in the Drive menu and on the page of a flash drive, memory card or drive. Not for members of a RAID set, or a drive whose volumes Mount can't bring back.
 
