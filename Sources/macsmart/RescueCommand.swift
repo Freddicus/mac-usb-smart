@@ -149,11 +149,12 @@ private func linuxFolder(_ path: String, of rescue: Rescue, label: String, to ta
         status("The files need up to \(Fmt.bytes(all.bytes)), and \(Fmt.bytes(UInt64(max(0, free)))) are free. It stops when the disk is full.")
     }
     var report = RescueReport(name: label, items: all.items, summary: .init(volumes: [FoundVolume(span: v.span, format: .ext)], linux: 1, searchedByContent: true))
+    report.summary.isFromSpare = v.isFromSpare
     report.saved = rescue.save(all.items, to: target, cancelled: { cancellation.cancelled }) { done, bytes in
         line.show("Saving: \(done) of \(all.items.count), \(all.bytes == 0 ? 100 : min(100, bytes * 100 / all.bytes))%")
     }
     line.end()
-    let notes = LinuxReport.leftOut(all)
+    let notes = [LinuxReport.leftOut(all), LinuxReport.state(v).trimmingCharacters(in: .newlines)].filter { !$0.isEmpty }.joined(separator: "\n\n")
     if json { print(report.renderJSON()); if !notes.isEmpty { status(notes) } } else { print(report.render(list: false) + (notes.isEmpty ? "" : notes + "\n"), terminator: "") }
     if cancellation.cancelled { return 130 }
     if report.saved?.ended == nil, all.items.isEmpty { return all.cut.isEmpty ? 0 : 4 }

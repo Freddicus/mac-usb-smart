@@ -5,6 +5,8 @@ import Foundation
 
 public enum SaveProblem: Error, Equatable, CustomStringConvertible, LocalizedError {
     case exists, diskFull, tooLarge, stopped
+    /// For this one file, while there is some for others.
+    case noRoom
     /// The device disappeared.
     case gone
     /// There is no whole picture to start from.
@@ -19,6 +21,7 @@ public enum SaveProblem: Error, Equatable, CustomStringConvertible, LocalizedErr
         case .exists: return "a file with that name is already there"
         case .diskFull: return "the disk is full"
         case .tooLarge: return "that disk can't hold files this big"
+        case .noRoom: return "there isn't enough room for it on that disk"
         case .stopped: return "stopped"
         case .gone: return "the device stopped responding"
         case .noPicture: return "it has no complete picture to start from"
@@ -69,9 +72,13 @@ final class NewFile {
         errno = 0
         guard length < UInt64(Int64.max) else { throw SaveProblem.tooLarge }
         guard ftruncate(fd, off_t(length)) == 0, lseek(fd, 0, SEEK_END) >= 0 else {
-            // Where zeros do take up room, as on exFAT, one file can claim more than the disk has. The next one may well fit.
+            // Where zeros do take up room, as on exFAT, one file can claim more than the disk has. The next one may well
+            // fit, unless there is hardly any room left.
             let p = SaveProblem.current()
-            throw p == .diskFull ? .tooLarge : p
+            _ = ftruncate(fd, off_t(length - n))
+            var st = statfs()
+            let free = fstatfs(fd, &st) == 0 ? UInt64(st.f_bavail) * UInt64(st.f_bsize) : 0
+            throw p == .diskFull && free > 32_000_000 ? .noRoom : p
         }
     }
     func overwrite(at offset: UInt64, _ b: [UInt8]) throws {

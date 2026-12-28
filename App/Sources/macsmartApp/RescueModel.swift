@@ -146,6 +146,8 @@ import MacSmartRescue
     private var rescue: Rescue?
     private var previews: RescuePreviews?
     private var scratch: URL?
+    /// macOS could write to some of it while it was being read directly.
+    private var wasWritable = false
     private var flag = Flag(), searchFlag = Flag()
     private(set) var isClosed = false
     /// Since the device was lost: it was seen to be gone.
@@ -340,6 +342,16 @@ import MacSmartRescue
         }
         await comingBack?.value
     }
+
+    /// From the page that had unmounted them, and is closed now.
+    func takeOver(_ drive: DriveInfo) {
+        guard takenOffline == nil else { return }
+        takenOffline = drive
+        source?.markComesBack()
+    }
+
+    /// As it is now: what is mounted on it can have changed since `drive` was looked up.
+    private var now: DriveInfo? { drive.flatMap { d in look().first { $0.id == d.id && $0.disk == d.disk && $0.serial == d.serial && $0.capacity == d.capacity } } }
 
     private func giveUp(_ phase: Phase) async {
         give(back: phase)
@@ -596,6 +608,7 @@ import MacSmartRescue
                 return give(back: .choosing)
             }
             isDirect = true
+            wasWritable = !drive.isAtRest
             stopping = false
             phase = .gallery
             onLink?(true)
@@ -621,12 +634,13 @@ import MacSmartRescue
     /// From reading directly to a copy. Everything that was read stays, and isn't read again.
     func makeCopy(in folder: URL) {
         guard isDirect, saving == nil, phase == .gallery, let source, let scratch else { return }
-        let link = self.link, wasAtRest = drive?.isAtRest != false
+        let link = self.link
         begin()
         making = Task {
             // Until now, macOS could write to the parts that it had mounted.
             // If the app quits meanwhile, what was read is still kept.
-            if let drive, !isLost { guard await goOffline(drive) || isClosed else { return await giveUp(.gallery) } }
+            if now?.isAtRest == false { wasWritable = true }
+            if let drive = now, !isLost { guard await goOffline(drive) || isClosed else { return await giveUp(.gallery) } }
             self.folder = folder
             folders = nil
             showsFolders = false
@@ -647,7 +661,7 @@ import MacSmartRescue
             // First of all, or nobody would know about it.
             if case .success(let copy) = moved {
                 copies.remember(url)
-                if !wasAtRest { copy.markMixed() }
+                if wasWritable { copy.markMixed() }
                 if takenOffline != nil { copy.markComesBack() }
             }
             guard !isClosed else { return }
@@ -665,7 +679,12 @@ import MacSmartRescue
                 if mayHaveChanged { hasChanged(true) }
                 self.scratch = nil
                 try? FileManager.default.removeItem(at: scratch)
-                if let link, !isLost { await fill(link) } else {
+                if let link, !isLost {
+                    if now?.isAtRest != false { return await fill(link) }
+                    // Somebody mounted it again in the last moment.
+                    hasChanged(true)
+                    pause(.stopped)
+                } else {
                     isLost = false
                     pause(.gone)
                 }
@@ -693,6 +712,7 @@ import MacSmartRescue
             hasChanged(true)
             stop()
         }
+        if isDirect, link != nil, now?.isAtRest == false { wasWritable = true }
         findDevice(mayGoOn: true)
     }
 
@@ -776,7 +796,8 @@ import MacSmartRescue
             guard !isClosed, self.rescue === rescue else { return }
             inbox.empty()
             stage = nil
-            stopping = false
+            // While it is turned into a copy, Stop is about that.
+            if phase == .gallery { stopping = false }
             summary = sum
             showSomething()
             if !flag.isSet, !isLost, linux.isEmpty || all { tell?(items.isEmpty ? "The search is over" : "Found \(RescueText.count(all: self.all))", name) }

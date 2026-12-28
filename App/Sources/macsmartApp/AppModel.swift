@@ -241,6 +241,7 @@ import SwiftUI
                 self?.refresh()              // by now macOS knows more about it
             }
         }
+        if !owed.isEmpty, job == nil, returning == nil { Task { await settle() } }
         // It can take minutes to answer, also after the device was pulled out.
         if let m = mounting, !present.contains(m) { mounting = nil }
         if let u = unmounting, !present.contains(u) { unmounting = nil }
@@ -751,6 +752,7 @@ import SwiftUI
     func closeRescues() async {
         isQuitting = true
         for r in rescues { await closeRescue(r) }
+        await settle()
     }
 
     /// Stops whatever it is doing. The copy stays, unless the user has no use for it any more.
@@ -849,7 +851,7 @@ import SwiftUI
         guard !drive.isAtRest else { return nil }
         await unmount(drive)
         guard let now = still(old), !now.isAtRest else {
-            tookOffline[drive.id] = drive.mountedDisks
+            tookOffline[drive.id, default: []].formUnion(drive.mountedDisks)
             return nil
         }
         // It's about the copy, so the copy's page says it.
@@ -861,13 +863,26 @@ import SwiftUI
 
     /// Also when the app quits: nobody should have to wonder where a volume went.
     private func putBack(_ old: DriveInfo) async {
-        guard let disks = tookOffline.removeValue(forKey: old.id) else { return }
+        guard tookOffline[old.id] != nil else { return }
         // Another drive's volumes may be on their way just now.
         for _ in 0..<600 where movesVolumes { try? await Task.sleep(nanoseconds: 50_000_000) }
         refresh()
-        // Only those: what was unmounted before may be so for a reason. A Linux partition can be read while others are mounted.
-        guard let drive = still(old), drive.waiting.contains(where: { disks.contains($0.disk) }), !movesVolumes, !isBeingRead(drive) || drive.partitionFormat != nil else { return }
+        guard let drive = still(old), let disks = tookOffline[old.id] else { return tookOffline[old.id] = nil }
+        // Another page copies it by now, so it is that one's turn to mount them, at its end.
+        if let other = rescues.first(where: { $0.id == reading && $0.belongs(to: drive) && !$0.isDirect }) { return other.takeOver(drive) }
+        // A check, or a read. `refresh` comes back to it.
+        if job?.drive.id == drive.id { return owed[drive.id] = old }
+        tookOffline[old.id] = nil
+        // Only those: what was unmounted before may be so for a reason.
+        guard drive.waiting.contains(where: { disks.contains($0.disk) }), !movesVolumes else { return }
         await bringUp(drive, only: disks)
+    }
+    /// Volumes that wait for the end of a job.
+    private var owed: [DriveInfo.ID: DriveInfo] = [:]
+    private func settle() async {
+        let all = owed.values
+        owed = [:]
+        for d in all { await putBack(d) }
     }
     /// The disks that were unmounted for a copy, by drive.
     private var tookOffline: [DriveInfo.ID: Set<String>] = [:]

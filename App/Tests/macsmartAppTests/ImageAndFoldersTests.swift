@@ -419,3 +419,60 @@ private final class NoDefaults: UserDefaults {
     c.model.rescue(from: c.image)
     #expect(c.rescue.mayHaveChanged)
 }
+
+@MainActor @Test func closingOnePageDoesNotMountWhatAnotherOneCopies() async {
+    let b = Bench(.linux(), isLinux: true)
+    b.bytes.set(slow: true)
+    b.model.createImage(b.stick, at: b.image)
+    let image = b.rescue
+    await b.until { image.phase == .copying }
+    image.stop()
+    await b.until { image.phase == .paused(.stopped) && b.model.reading == nil }
+    b.asked = []
+    // Now a rescue copies the same card, which is still at rest.
+    b.model.startRescue(b.stick)
+    let copy = b.rescue
+    copy.wantsCopy = true
+    copy.start()
+    await b.until { copy.phase == .copying }
+    await b.model.closeRescue(image)
+    #expect(b.asked.isEmpty && !b.mounted && copy.phase == .copying)
+    b.bytes.set()
+    await b.until { copy.phase == .gallery && b.mounted }
+    #expect(copy.map?.isComplete == true && !copy.isMixed && b.asked == ["disk4s1"])
+}
+
+@MainActor @Test func aCopyKnowsWhatWasMountedSinceReadingBegan() async {
+    let b = Bench(.linux(), isLinux: true)
+    b.mounted = false
+    b.model.refresh()
+    b.model.startRescue(b.stick)
+    b.rescue.wantsCopy = false
+    b.rescue.start()
+    await b.until { b.rescue.folders?.isLoading == false && b.rescue.summary != nil }
+    // In Disk Utility.
+    b.mounted = true
+    b.changed?()
+    b.rescue.makeCopy(in: b.folder)
+    await b.until { b.rescue.phase == .gallery && !b.rescue.isDirect && b.mounted }
+    #expect(b.asked == ["-disk4s1", "disk4s1"] && b.rescue.isMixed)
+}
+
+@MainActor @Test func stoppingWhileItUnmountsStopsTheCopy() async {
+    let b = Bench(.linux(), isLinux: true)
+    b.model.startRescue(b.stick)
+    b.rescue.start()
+    await b.until { b.rescue.folders?.isLoading == false && b.rescue.summary != nil }
+    b.bytes.set(slow: true)
+    b.rescue.searchEverything()
+    b.isSlow = true
+    b.rescue.makeCopy(in: b.folder)
+    await b.until { b.asked == ["-disk4s1"] }
+    b.rescue.stop()
+    // The search ends before the unmount does.
+    b.bytes.set()
+    await b.until { !b.rescue.isSearching }
+    b.isSlow = false
+    await b.until { b.rescue.phase == .gallery && b.mounted }
+    #expect(b.rescue.isDirect && b.rescue.copy == nil)
+}

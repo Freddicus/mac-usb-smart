@@ -30,7 +30,8 @@ public enum LinuxReport {
         return out + state(v)
     }
 
-    private static func state(_ v: LinuxVolume) -> String {
+    /// What to know about all of it. Empty if there is nothing.
+    public static func state(_ v: LinuxVolume) -> String {
         (v.isFromSpare ? "\nThe start of this file system is gone, and its folders come from a spare copy. If it was formatted again since, they are old, and the files may hold something else.\n" : "")
             + (v.replayed > 0 ? "\nIt wasn't shut down properly. Its last changes were read from its journal; nothing was changed on it.\n" : "")
             + (v.hasOldState ? "\nIt wasn't shut down properly, and some of its last changes can't be read. The newest files may be missing or old.\n" : "")
