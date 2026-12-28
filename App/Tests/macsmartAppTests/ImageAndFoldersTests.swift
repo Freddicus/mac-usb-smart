@@ -264,7 +264,7 @@ private final class NoDefaults: UserDefaults {
 
 @MainActor @Test func whatALinuxCardSays() {
     var s = RescueText.Situation(noun: "memory card", summary: .init(volumes: [FoundVolume(span: Span(offset: 0, length: 1), format: .ext)], linux: 1), isEmpty: true)
-    #expect(RescueText.notices(s).map(\.title) == ["Its files are under Folders"])
+    #expect(RescueText.notices(s).map(\.title) == ["Is something missing?"])
     #expect(RescueText.notices(s).allSatisfy { !$0.isWarning })
     #expect(RescueText.nothing(s).title == "Its files are under Folders")
     s.wasPulledOut = true

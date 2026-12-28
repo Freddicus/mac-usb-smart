@@ -200,8 +200,8 @@ private struct EntryTable: View {
 
     var body: some View {
         Table(folders.shown, selection: $folders.selected, sortOrder: $folders.order) {
-            TableColumn("Name", value: \.name, comparator: .localizedStandard) { e in EntryName(entry: e) }.width(min: 180, ideal: 360)
-            TableColumn("Date", value: \.when) { e in Text(e.modified.map { $0.formatted(date: .numeric, time: .shortened) } ?? "").monospacedDigit() }.width(min: 90, ideal: 140)
+            TableColumn("Name", value: \.name, comparator: .localizedStandard) { e in EntryName(entry: e) }.width(min: 140, ideal: 260)
+            TableColumn("Date", value: \.when) { e in Text(e.modified.map { $0.formatted(date: .numeric, time: .shortened) } ?? "").monospacedDigit() }.width(min: 140, ideal: 160)
             TableColumn("Size", value: \.size) { e in
                 Text(e.kind == .file && !e.isDamaged ? ReportText.size(e.size) : "").monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
             }

@@ -7,7 +7,7 @@ struct Sidebar: View {
     var body: some View {
         List(selection: $model.selection) {
             if !model.rescues.isEmpty {
-                SwiftUI.Section(model.rescues.count == 1 ? "Rescue" : "Rescues") {
+                SwiftUI.Section(rescues) {
                     ForEach(model.rescues) { r in
                         // Two copies of the same stick have the same name.
                         let isTwin = model.rescues.contains { $0 !== r && $0.name == r.name }
@@ -43,6 +43,11 @@ struct Sidebar: View {
             }
         }
         .listStyle(.sidebar)
+    }
+
+    private var rescues: String {
+        let images = model.rescues.filter(\.isImage).count, one = model.rescues.count == 1
+        return images == 0 ? (one ? "Rescue" : "Rescues") : images == model.rescues.count ? (one ? "Image" : "Images") : "Rescues and Images"
     }
 
     struct Row: View {

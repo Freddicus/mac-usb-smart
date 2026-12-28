@@ -49,6 +49,8 @@ private extension DriveReport {
 /// "settings" is the Settings window, with the usual choices.
 /// Getting files off a card: offer, choice, copying, gone, keeps, gallery, list, saved, direct, again. They need MACSMART_IMAGE, a
 /// made-up card from Scripts/demo-card.swift, and go through the same code as a real one.
+/// Images: imaging, imaged, imagegap, and imagebusy, where macOS wouldn't unmount the stick. "linuxcard" is a card with
+/// a Linux partition beside a mounted one, and "folders" shows that; MACSMART_IMAGE is one from Scripts/demo-linux.swift.
 /// Not mounted: unmounted, mounting, refused, locked, linux. "inuse" is a stick that macOS wouldn't unmount.
 /// "unreadable" is a drive with a healthy report that a check couldn't read all of.
 @MainActor final class Demo: DeviceSource, DriveReader {
@@ -56,15 +58,16 @@ private extension DriveReport {
     let fixtures: URL
     private static var settings: NSWindow?
     private static let rescues = ["offer", "choice", "copying", "gone", "keeps", "gallery", "list", "saved", "direct", "again"]
+    private static let images = ["imaging", "imaged", "imagebusy", "imagegap", "linuxcard", "folders"]
     private static let unmounted = ["unmounted", "mounting", "refused", "locked", "linux"]
     private var isRescue: Bool { Demo.rescues.contains(screen) }
     private var image: URL { URL(fileURLWithPath: ProcessInfo.processInfo.environment["MACSMART_IMAGE"] ?? "") }
     /// The gallery is about what is on the image, and the other screens about a card as people have them.
     private var cardSize: UInt64 {
-        guard !["offer", "choice", "copying", "gone", "keeps"].contains(screen), let size = try? FileManager.default.attributesOfItem(atPath: image.path)[.size] as? UInt64 else { return 7_948_206_080 }
+        guard !["offer", "choice", "copying", "gone", "keeps", "linuxcard"].contains(screen), let size = try? FileManager.default.attributesOfItem(atPath: image.path)[.size] as? UInt64 else { return 7_948_206_080 }
         return size
     }
-    private var hasMedia: Bool { isRescue || Demo.unmounted.contains(screen) || ["stick", "inuse", "card", "reader", "checking", "checkingcard", "checked", "damaged"].contains(screen) }
+    private var hasMedia: Bool { isRescue || Demo.images.contains(screen) || Demo.unmounted.contains(screen) || ["stick", "inuse", "card", "reader", "checking", "checkingcard", "checked", "damaged"].contains(screen) }
     var state: HelperState { screen == "approval" ? .needsApproval : screen == "unread" ? .notInstalled : .ready }
 
     static func fromEnvironment() -> Demo? {
@@ -152,13 +155,21 @@ private extension DriveReport {
         }
         model.mountTime = 0
         model.copiesFolder = store.directory.appendingPathComponent("Copies")
-        let kind: DeviceKind = isRescue ? .card : screen == "card" || screen == "checkingcard" ? .builtInCard : screen == "reader" ? .card : .flashDrive
+        let kind: DeviceKind = isRescue ? .card : screen == "card" || screen == "checkingcard" ? .builtInCard : ["reader", "linuxcard", "folders"].contains(screen) ? .card : .flashDrive
         if hasMedia, let drive = model.drives.first(where: { $0.kind == kind }) {
             model.selection = .drive(drive.id)
             if screen.hasPrefix("checking") { model.start(.check, on: drive) }
             if isRescue, screen != "offer" { rescue(drive, model) }
             if ["mounting", "refused", "locked"].contains(screen) { model.startMount(drive) }
             if screen == "inuse" { Task { await model.unmount(drive) } }
+            if screen.hasPrefix("imag") {
+                try? FileManager.default.createDirectory(at: store.directory, withIntermediateDirectories: true)
+                model.createImage(drive, at: store.directory.appendingPathComponent("Travel, 2026-06-01.img"))
+            }
+            if screen == "folders" {
+                model.startRescue(drive)
+                model.rescues.last?.start()
+            }
         }
         if let look = ProcessInfo.processInfo.environment["MACSMART_LOOK"] {
             DispatchQueue.main.async { NSApp.appearance = NSAppearance(named: look == "dark" ? .darkAqua : .aqua) }
@@ -227,10 +238,11 @@ private extension DriveReport {
     /// A card's bytes: from the image, or none of interest, and then it gets slow or goes away.
     private final class Pretend: ByteSource {
         let size: UInt64
-        private let image: DeviceCopy?, goes: Bool
-        init(size: UInt64, image: DeviceCopy?, goes: Bool) { self.size = size; self.image = image; self.goes = goes }
+        private let image: DeviceCopy?, goes: Bool, isQuick: Bool, gap: Bool
+        init(size: UInt64, image: DeviceCopy?, goes: Bool, isQuick: Bool = false, gap: Bool = false) { self.size = size; self.image = image; self.goes = goes; self.isQuick = isQuick; self.gap = gap }
         func read(_ offset: UInt64, _ length: Int) -> Reading {
             if let image { return image.read(offset, length) }
+            if isQuick { return gap && offset >> 20 == 1 << 10 ? .unreadable : .data([UInt8](repeating: 0, count: length)) }
             if offset == 1 << 30 { return .unreadable }
             if offset > size / 100 * 38 {
                 if goes { return .gone }
@@ -275,33 +287,45 @@ private extension DriveReport {
             func disks(_ n: Int, _ size: UInt64, errors: UInt64 = 0) -> [DiskInfo] {
                 [DiskInfo(bsdName: "disk\(n)", content: "", isWhole: true, isVirtual: false, sizeBytes: size, errors: errors),
                  DiskInfo(bsdName: "disk\(n)s1", content: screen == "linux" && n == 6 ? "Linux" : "", isWhole: false, isVirtual: false, uuid: "M\(n)")]
+                    + (["linuxcard", "folders"].contains(screen) && n == 7 ? [DiskInfo(bsdName: "disk7s2", content: "Linux", isWhole: false, isVirtual: false, uuid: "L7")] : [])
             }
             let card = CardInfo(makerID: 3, product: "EXMPL", type: "SDXC", made: "2021-04", serial: 1, speedClass: 10, speedMode: "UHS: SDR104", locked: true)
             let media = [
                 adapter(1, 256_060_514_304, "A"),
                 AdapterInfo(product: "SD card slot", vendorID: 0, productID: 0, serial: "", locationID: 0, disks: disks(5, 63_864_569_856), kind: .builtInCard, card: card),
                 AdapterInfo(product: "Flash Drive", vendorID: 0x1234, productID: 0x5678, serial: "", locationID: 6,
-                            disks: disks(6, 64_160_000_000, errors: screen == "damaged" ? 7 : 0), kind: .flashDrive, vendor: "Example", linkSpeed: 5_000_000_000),
-                AdapterInfo(product: "USB 3.0 Card Reader", vendorID: 0x1234, productID: 0x9abc, serial: "", locationID: 7, disks: disks(7, isRescue ? cardSize : 31_400_000_000), kind: .card, linkSpeed: 5_000_000_000),
+                            disks: disks(6, ["imaged", "imagegap"].contains(screen) ? 2_004_877_312 : 64_160_000_000, errors: screen == "damaged" ? 7 : 0), kind: .flashDrive, vendor: "Example", linkSpeed: 5_000_000_000),
+                AdapterInfo(product: "USB 3.0 Card Reader", vendorID: 0x1234, productID: 0x9abc, serial: "", locationID: 7, disks: disks(7, isRescue || screen == "folders" ? cardSize : 31_400_000_000), kind: .card, linkSpeed: 5_000_000_000),
             ]
             return DriveList.groups(adapters: media, mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/Volumes"), "disk5s1": MountedVolume(name: "CAMERA", path: "/Volumes")]
-                .merging(Demo.unmounted.contains(screen) ? [:] : ["disk6s1": MountedVolume(name: "Travel", path: "/Volumes")]) { $1 },
+                .merging(["linuxcard", "folders"].contains(screen) ? ["disk7s1": MountedVolume(name: "boot", path: "/Volumes")] : [:]) { $1 }
+                .merging(Demo.unmounted.contains(screen) || isAway ? [:] : ["disk6s1": MountedVolume(name: "Travel", path: "/Volumes")]) { $1 },
                 waiting: Demo.unmounted.contains(screen) && screen != "linux" ? ["disk6s1": WaitingVolume(disk: "disk6s1", kind: screen == "locked" ? "apfs" : "exfat", name: "Travel", isEncrypted: screen == "locked")] : [:])
         }
         return DriveList.groups(adapters: [adapter(1, screen == "failing" ? 1_000_204_886_016 : 256_060_514_304, "A"), adapter(2, 480_103_981_056, "B")], mounted: ["disk9s1": MountedVolume(name: "Jam Pool", path: "/Volumes")])
     }
     func watch(_ changed: @escaping @MainActor () -> Void) {}
     func mount(_ disk: String) async -> UInt32? {
+        isAway = false
+        if screen.hasPrefix("imag") { return nil }
         if screen == "mounting" { try? await Task.sleep(nanoseconds: 3_600_000_000_000) }
         return screen == "locked" ? 0xC04D : 0xD001
     }
-    func unmount(_ disk: String) async -> UInt32? { 0xC010 }
+    func unmount(_ disk: String) async -> UInt32? {
+        guard screen.hasPrefix("imag"), screen != "imagebusy" else { return 0xC010 }
+        isAway = true
+        return nil
+    }
+    /// The stick, while an image is made of it.
+    private var isAway = false
     func install() async throws {}
     func remove() async throws {}
     func openApprovalSettings() {}
     func stop() {}
     func stopLinking() {}
     func link(disk: UInt16) async -> LinkReply {
+        if ["imaged", "imagegap"].contains(screen) { return .open(DeviceLink(source: Pretend(size: 2_004_877_312, image: nil, goes: false, isQuick: true, gap: screen == "imagegap")) {}) }
+        if screen == "imaging" { return .open(DeviceLink(source: Pretend(size: 64_160_000_000, image: nil, goes: false)) {}) }
         let real = !["copying", "gone", "keeps"].contains(screen)
         return .open(DeviceLink(source: Pretend(size: cardSize, image: real ? try? DeviceCopy.open(image) : nil, goes: ["gone", "keeps"].contains(screen))) {})
     }

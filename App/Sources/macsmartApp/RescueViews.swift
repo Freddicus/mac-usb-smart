@@ -152,15 +152,21 @@ struct LinuxSection: View {
 struct ImageSection: View {
     @EnvironmentObject private var model: AppModel
     let drive: DriveInfo
+    /// Why a copy matters. It stands there also where no image can be made.
+    var advice: String?
 
     var body: some View {
-        if model.canImage(drive) {
+        let isPossible = model.canImage(drive)
+        if isPossible || advice != nil {
             let noun = drive.kind.noun, open = model.openImage(of: drive)
-            Section(title: "Keep an image of it") {
-                Paragraph("One file with every byte of the \(noun), up to \(ReportText.size(drive.capacity)). Other programs can write it to a new \(noun). "
-                    + (drive.isAtRest ? "" : "\(drive.volumeList ?? "Its volumes") will be unmounted until it’s done."))
-                Button(open == nil ? "Create Image…" : "Show the Open Image") { model.startImage(drive) }.controlSize(.large)
-                    .disabled(open == nil && (model.job != nil || model.movesVolumes || model.removingHelper || model.reading != nil)).padding(.top, 6)
+            Section(title: "Keep a copy") {
+                if let advice { Paragraph(advice) }
+                if isPossible {
+                    Paragraph("An image is one file with every byte of the \(noun), up to \(ReportText.size(drive.capacity)). Other programs can write it to a new \(noun). "
+                        + (drive.isAtRest ? "" : "\(drive.volumeList ?? "Its volumes") will be unmounted until it’s done."))
+                    Button(open == nil ? "Create Image…" : "Show the Open Image") { model.startImage(drive) }.controlSize(.large)
+                        .disabled(open == nil && (model.job != nil || model.movesVolumes || model.removingHelper || model.reading != nil)).padding(.top, 6)
+                }
             }
         }
     }
@@ -360,7 +366,7 @@ struct CopyingView: View {
         }
         .frame(maxWidth: 620, alignment: .leading)
         Section(title: "You can leave this running") {
-            Paragraph("macsmart keeps the Mac from falling asleep. Leave the \(rescue.noun) plugged in, and a laptop’s lid open. If you stop, what was copied is kept, and you can go on later.")
+            Paragraph("macsmart keeps the Mac from falling asleep. Leave the \(rescue.noun) plugged in, and a laptop’s lid open. " + (rescue.takenOffline == nil ? "If you stop, what was copied is kept, and you can go on later." : "If you stop, you can go on until you close this page."))
         }
     }
 

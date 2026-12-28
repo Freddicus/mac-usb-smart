@@ -112,7 +112,7 @@ enum RescueText {
                 : "macsmart read its last changes from its journal, and changed nothing on it.", isWarning: s.lacksNewest))
         }
         if sum.linux > 0, !sum.searchedByContent, !sum.unfinished, !s.isLost {
-            out.append(.init(title: "Its files are under Folders", text: "The other tabs only have what is on the rest of the \(s.noun). A search of all of it also finds photos, videos and documents that were deleted, but it can take long.", isWarning: false, action: .searchAll))
+            out.append(.init(title: "Is something missing?", text: "Folders shows what is on its Linux file system now. A search of all of the \(s.noun) also looks for photos, videos and documents that were deleted. It can take long.", isWarning: false, action: .searchAll))
         } else if !sum.searchedByContent, !sum.unfinished, !s.isLost {
             out.append(.init(title: s.isEmpty ? "No files so far" : "These are the files that its folders list",
                              text: "A search of all of it can find more. It reads almost the whole \(s.noun), which can take long.", isWarning: s.isEmpty, action: .searchAll))
