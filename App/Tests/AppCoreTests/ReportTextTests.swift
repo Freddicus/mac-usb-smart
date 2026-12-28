@@ -19,7 +19,8 @@ func report(_ drive: String) -> DriveReport { DriveReport.build(transport: "UAS"
     #expect(t.lifeUsed == 7)
     #expect(t.fact("Powered on") == .init(label: "Powered on", value: "9.0 years", note: "78,570 hours"))
     #expect(t.fact("Data written")?.value == "17.2 TB")
-    #expect(t.fact("Temperature")?.value == "Not reported")
+    #expect(t.fact("Temperature")?.value == "Not reported" && t.fact("Temperature")?.isMissing == true)
+    #expect(t.fact("Powered on")?.isMissing == false)
 }
 
 @Test func findingsSplitIntoATitleAndTheRest() {
@@ -51,6 +52,19 @@ func report(_ drive: String) -> DriveReport { DriveReport.build(transport: "UAS"
     #expect(ReportText(r).headline == "The adapter didn’t answer")
     r.summary.verdict = "something new"
     #expect(ReportText(r).verdict == .unknown)
+}
+
+@Test func anotherReadIsOfferedOnlyWhereItMayHelp() {
+    var r = report("crucial-m4")
+    #expect(!ReportText(r).isWorthAnotherRead)
+    r.summary.verdict = "unknown"
+    #expect(ReportText(r).isWorthAnotherRead)
+    r.drive?.smartEnabled = false
+    #expect(!ReportText(r).isWorthAnotherRead, "it has no health data, or it's turned off")
+    r.drive = nil
+    #expect(!ReportText(r).isWorthAnotherRead, "that takes another adapter")
+    r.adapterSilent = true
+    #expect(ReportText(r).isWorthAnotherRead)
 }
 
 @Test func aSilentSelfCheckIsNotClaimedAsPassed() {

@@ -67,7 +67,7 @@ private extension DriveReport {
         guard !["offer", "choice", "copying", "gone", "keeps", "linuxcard"].contains(screen), let size = try? FileManager.default.attributesOfItem(atPath: image.path)[.size] as? UInt64 else { return 7_948_206_080 }
         return size
     }
-    private var hasMedia: Bool { isRescue || Demo.images.contains(screen) || Demo.unmounted.contains(screen) || ["stick", "inuse", "card", "reader", "checking", "checkingcard", "checked", "damaged"].contains(screen) }
+    private var hasMedia: Bool { isRescue || Demo.images.contains(screen) || Demo.unmounted.contains(screen) || ["stick", "ssdstick", "inuse", "card", "reader", "checking", "checkingcard", "checked", "damaged"].contains(screen) }
     var state: HelperState { screen == "approval" ? .needsApproval : screen == "unread" ? .notInstalled : .ready }
 
     static func fromEnvironment() -> Demo? {
@@ -124,6 +124,7 @@ private extension DriveReport {
             $0.problems = ["SMART READ DATA: the adapter returned 0 of 512 bytes"]
         }
         default: save("transcend-ssd220s", key: "B"); save("crucial-m4", key: "A")
+        if screen == "ssdstick" { save("crucial-m4", key: "M6") }
         }
         if screen == "checked" || screen == "damaged", let stick = groups().flatMap(\.drives).first(where: { $0.kind == .flashDrive }) {
             var r = ReadCheck.Result()
@@ -137,8 +138,8 @@ private extension DriveReport {
             try? store.save(report, date: Date().addingTimeInterval(-7200), driveKey: stick.key)
         }
         // Never the real settings or the real reports.
-        let defaults = UserDefaults(suiteName: "macsmart-demo")!
-        defaults.removePersistentDomain(forName: "macsmart-demo")
+        let defaults = UserDefaults(suiteName: "macsmart-demo-\(screen)")!
+        defaults.removePersistentDomain(forName: "macsmart-demo-\(screen)")
         if screen == "unreadable", let drive = groups().first?.drives.first {
             var r = ReadCheck.Result()
             r.bytesRead = drive.capacity - 65_536

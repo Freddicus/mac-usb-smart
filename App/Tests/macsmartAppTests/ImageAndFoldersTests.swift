@@ -239,6 +239,7 @@ private final class NoDefaults: UserDefaults {
     let f = try #require(b.rescue.folders)
     #expect(b.asked.isEmpty && b.mounted && b.rescue.showsFolders && !b.rescue.mayHaveChanged)
     #expect(f.path.map(\.name) == ["home", "pi"] && f.title == "pi")
+    #expect(b.rescue.hasOnlyFolders, "nobody looked for photos yet, so it mustn't say that there are none")
     #expect(f.shown.map(\.name) == ["Zoo", "a.txt", "away", "b.txt"] && f.hidden == 1)
 
     f.showsHidden = true

@@ -15,6 +15,9 @@ public struct JobProgress: Equatable, Sendable {
     }
     public let operation: HelperRequest.Operation
     public private(set) var step = Step.starting
+    /// How much of a self-test the drive reported last. It stays when the test ends, because the command's
+    /// messages don't say whether it got to the end or was stopped.
+    public private(set) var percentTested: Int?
     /// The drive's own estimate for the self-test.
     public private(set) var estimatedMinutes: Int?
     /// What the command said about volumes that stayed away.
@@ -35,6 +38,7 @@ public struct JobProgress: Equatable, Sendable {
         } else if line.hasSuffix("% left"), let left = Int(line.dropLast(6).trimmingCharacters(in: .whitespaces)),
                   (0...100).contains(left) {
             step = .testing(percentDone: 100 - left)
+            percentTested = 100 - left
         } else if line.hasPrefix("Reading all of ") {
             step = .checking(percentDone: 0)
         } else if line.hasSuffix("% read"), let done = Int(line.dropLast(6).trimmingCharacters(in: .whitespaces)), (0...100).contains(done) {

@@ -10,9 +10,12 @@ public struct ReportText: Equatable, Sendable {
     public struct Fact: Equatable, Sendable, Identifiable {
         public var label, value: String
         public var note: String?
+        /// The value only says that there is none.
+        public var isMissing: Bool
         public var id: String { label }
 
-        public init(label: String, value: String, note: String? = nil) {
+        public init(label: String, value: String, note: String? = nil, isMissing: Bool = false) {
+            self.isMissing = isMissing
             self.label = label
             self.value = value
             self.note = note
@@ -39,11 +42,14 @@ public struct ReportText: Equatable, Sendable {
     public let findings: [Finding]
     /// What went wrong during the read.
     public let problems: [String]
+    /// There is no verdict, and another read may bring one.
+    public let isWorthAnotherRead: Bool
 
     public init(_ r: DriveReport) {
         let v = Verdict(rawValue: r.summary.verdict) ?? .unknown
         verdict = v
         let checkPassed = r.selfAssessment == "passed"
+        isWorthAnotherRead = v == .unknown && (r.adapterSilent || r.drive != nil && r.drive?.smartEnabled != false)
         switch v {
         case .healthy:
             headline = "This drive is healthy"
@@ -79,15 +85,15 @@ public struct ReportText: Equatable, Sendable {
         let missing = "Not reported"
         var f: [Fact] = []
         f.append(Fact(label: "Powered on", value: s.powerOnHours.map(ReportText.age) ?? missing,
-                      note: s.powerOnHours.flatMap { $0 >= 48 ? "\(Fmt.int($0)) hours" : nil }))
-        f.append(Fact(label: "Power cycles", value: s.powerCycles.map(Fmt.int) ?? missing))
+                      note: s.powerOnHours.flatMap { $0 >= 48 ? "\(Fmt.int($0)) hours" : nil }, isMissing: s.powerOnHours == nil))
+        f.append(Fact(label: "Power cycles", value: s.powerCycles.map(Fmt.int) ?? missing, isMissing: s.powerCycles == nil))
         if s.bytesWritten != nil || r.drive?.isSolidState == true {
-            f.append(Fact(label: "Data written", value: s.bytesWritten.map(ReportText.size) ?? missing))
+            f.append(Fact(label: "Data written", value: s.bytesWritten.map(ReportText.size) ?? missing, isMissing: s.bytesWritten == nil))
         }
         if s.bytesRead != nil || r.drive?.isSolidState == true {
-            f.append(Fact(label: "Data read", value: s.bytesRead.map(ReportText.size) ?? missing))
+            f.append(Fact(label: "Data read", value: s.bytesRead.map(ReportText.size) ?? missing, isMissing: s.bytesRead == nil))
         }
-        f.append(Fact(label: "Temperature", value: s.temperatureCelsius.map { "\($0) °C" } ?? missing))
+        f.append(Fact(label: "Temperature", value: s.temperatureCelsius.map { "\($0) °C" } ?? missing, isMissing: s.temperatureCelsius == nil))
         f.append(ReportText.lastSelfTest(r.selfTests))
         facts = f.allSatisfy { $0.value == missing } ? [] : f
 
@@ -112,11 +118,11 @@ public struct ReportText: Equatable, Sendable {
 
     static func lastSelfTest(_ tests: [SelfTest]?) -> Fact {
         let label = "Last self-test"
-        guard let tests else { return Fact(label: label, value: "Not reported") }
-        guard let t = tests.first else { return Fact(label: label, value: "None recorded") }
+        guard let tests else { return Fact(label: label, value: "Not reported", isMissing: true) }
+        guard let t = tests.first else { return Fact(label: label, value: "None recorded", isMissing: true) }
         let hours = Fmt.int(t.powerOnHours ?? UInt64(t.loggedHours))
         guard !(t.typeCode == 0 && t.result == "unknown") else {
-            return Fact(label: label, value: "Unknown", note: "At \(hours) hours; the drive kept no result")
+            return Fact(label: label, value: "Unknown", note: "At \(hours) hours; the drive kept no result", isMissing: true)
         }
         return Fact(label: label, value: t.result.prefix(1).uppercased() + t.result.dropFirst(),
                     note: "\(t.type.prefix(1).uppercased() + t.type.dropFirst()), at \(hours) hours")

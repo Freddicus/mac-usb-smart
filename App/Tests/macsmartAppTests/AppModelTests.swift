@@ -385,7 +385,7 @@ private func checked(disk: String = "disk4", size: UInt64 = 9, _ change: (inout 
     let b = Bench()
     b.devices.plugInStick(1, key: "K")
     b.model.refresh()
-    #expect(b.model.condition(b.model.drives[0]) == .noHealthData)
+    #expect(b.model.condition(b.model.drives[0]) == .unchecked)
     await b.check(checked())
     #expect(b.reader.requests == [HelperRequest(checkDisk: 4)])
     #expect(b.model.condition(b.model.drives[0]) == .readable)
@@ -526,7 +526,7 @@ private func checked(disk: String = "disk4", size: UInt64 = 9, _ change: (inout 
     b.devices.changed?()
     b.reader.finish(checked { $0.unreadable = [.init(offset: 0, length: 4)] })
     await b.until { b.model.job == nil }
-    #expect(b.model.condition(b.model.drives[0]) == .noHealthData)
+    #expect(b.model.condition(b.model.drives[0]) == .unchecked)
 }
 
 @MainActor @Test func aResultStaysWhenVolumesAreMounted() async {
@@ -997,4 +997,41 @@ private func checked(disk: String = "disk4", size: UInt64 = 9, _ change: (inout 
     let known = b.model.known(b.model.drives[0])
     #expect(known?.warning == ReportText(b.model.latest(b.model.drives[0])!.report).headline)
     #expect(known?.urgent == false)
+}
+
+// MARK: - The sidebar
+
+@MainActor @Test func theSidebarSaysWhatMattersMostAboutADrive() async {
+    let b = Bench()
+    b.devices.plugIn(1, key: "K")
+    func line() -> String { b.model.sidebarLine(b.model.drives[0]) }
+    let size = b.model.drives[0].size
+    func badge() -> Status? { b.model.sidebarBadge(b.model.drives[0]) }
+    #expect(line() == "\(size), Photos" && badge() == .condition(.unread), "the symbol says that it wasn't read")
+    b.model.start(.shortTest, on: b.model.drives[0])
+    await b.until { b.reader.isRunning }
+    #expect(badge() == .condition(.busy))
+    b.reader.say("  60% left")
+    #expect(line() == "Testing itself, 40%")
+    b.model.stop()
+    #expect(line() == "Stopping")
+    b.reader.finish(HelperReply(outcome: .stopped))
+    await b.until { b.model.job == nil }
+    await b.read(1, Bench.goodReply())
+    #expect(line() == "\(size), Photos" && badge() == .condition(.known(.healthy)))
+    // Another one, with nothing mounted.
+    b.devices.plugIn(2, key: "L")
+    b.model.refresh()
+    let other = b.model.drives[1]
+    #expect(b.model.sidebarLine(other) == "\(other.size), not read yet" && b.model.sidebarBadge(other) == .condition(.unread))
+}
+
+@MainActor @Test func aStickThatNobodyCheckedHasNoSymbolThatCouldPassForNews() async {
+    let b = Bench()
+    b.devices.plugInStick(1, key: "K")
+    b.model.refresh()
+    let stick = b.model.drives[0], size = stick.size
+    #expect(b.model.sidebarBadge(stick) == nil && b.model.sidebarLine(stick) == "\(size), Photos")
+    await b.check(checked())
+    #expect(b.model.sidebarBadge(stick) == .condition(.readable))
 }

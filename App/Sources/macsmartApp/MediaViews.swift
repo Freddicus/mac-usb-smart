@@ -1,5 +1,6 @@
 // Flash drives and memory cards. They have no health data, so these screens say so, show what is known
-// about the thing itself, and offer the one test that works on anything: reading all of it.
+// about the thing itself, and offer the one test that works on anything: reading all of it. The pictures
+// are in DevicePictures.swift.
 
 import AppCore
 import MacSmartCore
@@ -10,65 +11,64 @@ struct MediaView: View {
     let drive: DriveInfo
 
     var body: some View {
-        let check = model.check(drive)
-        let text = check.map { CheckText($0.report) }
-        if model.canRescue(drive), check?.report.outcome != .errors {
-            RescueSection(drive: drive, isHeadline: true)
-            if let trouble = model.troubles[drive.id] { TroubleNote(trouble: trouble) }
-        } else {
-            Headline(condition: model.condition(drive), title: text?.headline ?? "\(plural) don’t report their health",
-                     text: text?.explanation ?? "There’s no standard way to ask one how it’s doing. macsmart can read all of it once instead, and tell you if any part can’t be read.")
-            if check?.report.outcome == .errors { FinderButton(drive: drive) }
-            if let trouble = model.troubles[drive.id] { TroubleNote(trouble: trouble) }
+        let check = model.check(drive), trouble = model.troubles[drive.id]
+        let isDamaged = check?.report.outcome == .errors, isAway = model.canRescue(drive)
+        let showsLinux = !isDamaged && !isAway && model.offersLinux(drive)
+        if isDamaged, let check {
+            DamageHeadline(drive: drive, text: CheckText(check.report))
             RescueSection(drive: drive)
-        }
-        LinuxSection(drive: drive)
-        MediaRow(drive: drive) { FactGrid(facts: drive.facts()) }
-        // First the files: a check reads all of it, and a failing one may not stand that twice.
-        let waits = model.canRescue(drive)
-        if !waits || check != nil { CheckSection(drive: drive) }
-        ImageSection(drive: drive, advice: "\(plural) often fail all at once, without any sign beforehand. Don’t let one hold the only copy of something that matters.")
-        // Not with unreadable areas: it goes offline for this, and the files on it need copying first.
-        if drive.kind == .flashDrive && check?.report.outcome != .errors && !waits {
-            Section(title: "A small SSD in disguise?") {
-                Paragraph("Some fast USB sticks are really SSDs, and those can have health data. Asking for it takes \(drive.volumeList ?? "the stick") offline for a few seconds.")
-                Button("Ask for Health Data Anyway") { model.start(.read, on: drive) }
-                    .buttonStyle(LinkButton())
-                    .disabled(model.isBusy)
+        } else if isAway {
+            UnmountedHeadline(drive: drive)
+        } else if showsLinux {
+            Headline(.unopened, title: "macOS shows only part of this \(noun)",
+                     text: "It also has a Linux partition, which macOS can’t read. macsmart can show its folders if it’s ext2, ext3 or ext4, as on most Raspberry Pi cards, and save files from them. It changes nothing.") {
+                LinuxButtons(drive: drive, isMain: true)
+            }
+        } else if let check {
+            let text = CheckText(check.report)
+            Headline(.condition(model.condition(drive)), title: text.headline, text: text.explanation)
+        } else {
+            Headline(.condition(model.condition(drive)), title: "This \(noun) hasn’t been checked yet",
+                     text: "\(plural) don’t report their health, and often fail without any sign. macsmart can read all of it once, and tell you if any part can’t be read. Even then, don’t let one hold the only copy of something that matters.") {
+                CheckButton(drive: drive).buttonStyle(ActionButton())
             }
         }
+        // Below the buttons, because it can be about any of them, or about Unmount.
+        if let trouble { TroubleNote(trouble: trouble) }
+        DeviceRow(picture: DevicePicture(drive)) { FactGrid(facts: drive.facts()) }
+        CheckResult(drive: drive, isInHeadline: !isAway && !showsLinux)
+        ActionList(title: "What you can do", actions: actions(isDamaged: isDamaged, isAway: isAway, showsLinux: showsLinux))
     }
 
+    private func actions(isDamaged: Bool, isAway: Bool, showsLinux: Bool) -> [PageAction] {
+        let can = DeviceActions(model: model, drive: drive), wasChecked = model.check(drive) != nil
+        var a: [PageAction] = showsLinux ? [] : can.linux
+        // First the files: a check reads all of it, and a failing one may not stand that twice.
+        if wasChecked || showsLinux { a += can.check }
+        a += can.image
+        // Not with unreadable areas: it goes offline for this, and the files on it need copying first.
+        if drive.kind == .flashDrive, !isDamaged, !isAway { a += can.healthAnyway }
+        return a
+    }
+
+    private var noun: String { drive.kind.noun }
     private var plural: String { drive.kind == .flashDrive ? "Flash drives" : "Memory cards" }
 }
 
-/// Reading all of a device once, and what that found the last time.
-struct CheckSection: View {
+/// What the last check of all of it found.
+struct CheckResult: View {
     @EnvironmentObject private var model: AppModel
     let drive: DriveInfo
-
-    private var others: String? {
-        drive.drivesInAdapter > 1 ? "This adapter holds \(drive.drivesInAdapter) drives, and this is only about the first one (\(drive.disk)). For another, use “sudo macsmart check” in Terminal with its disk name." : nil
-    }
+    /// Then its verdict is up there already.
+    var isInHeadline = false
 
     var body: some View {
-        let check = model.check(drive)
-        if let check {
+        if let check = model.check(drive) {
             let text = CheckText(check.report)
             Section(title: "Checked \(check.date.formatted(.relative(presentation: .named)))") {
-                if drive.kind == .drive && check.report.outcome != .errors { Paragraph(text.headline + ". " + text.explanation) }
+                if !isInHeadline && check.report.outcome != .errors { Paragraph(text.headline + ". " + text.explanation) }
                 FactGrid(facts: text.facts, columns: 3).frame(maxWidth: 620).padding(.top, 6)
                 ForEach(text.notes, id: \.self) { Paragraph($0).foregroundStyle(Theme.secondary).padding(.top, 4) }
-                if let others { Paragraph(others).padding(.top, 4) }
-                Button("Check Again") { model.start(.check, on: drive) }
-                    .controlSize(.large).disabled(model.isBusy).padding(.top, 8)
-            }
-        } else {
-            Section(title: "See if all of it can be read") {
-                Paragraph("Nothing on it changes, and you can keep using it, only slower. \(drive.kind == .drive ? "A big hard drive takes hours." : "Most take a few minutes, big or slow ones an hour or more.") You’ll see the time left once it’s running.")
-                if let others { Paragraph(others).padding(.top, 4) }
-                Button("Check \(drive.shortName)") { model.start(.check, on: drive) }
-                    .buttonStyle(ActionButton()).disabled(model.isBusy).padding(.top, 6)
             }
         }
     }
@@ -79,10 +79,15 @@ struct DamageHeadline: View {
     let drive: DriveInfo
     let text: CheckText
     var more: String?
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        Headline(condition: .damaged, title: text.headline, text: [text.explanation, more].compactMap { $0 }.joined(separator: " "))
-        FinderButton(drive: drive)
+        let words = [text.explanation, more].compactMap { $0 }.joined(separator: " ")
+        if model.openable(drive).first == nil {
+            Headline(.condition(.damaged), title: text.headline, text: words)
+        } else {
+            Headline(.condition(.damaged), title: text.headline, text: words) { FinderButton(drive: drive) }
+        }
     }
 }
 
@@ -119,16 +124,14 @@ struct CheckJobView: View {
 
     var body: some View {
         let volume = job.drive.volumeList
-        Headline(condition: .busy, title: job.stopping ? "Stopping" : "Reading all of it",
-                 text: (volume.map { "You can keep using \($0), but it will be slow until this ends." } ?? "This changes nothing on it."))
-        MediaRow(drive: job.drive) {
-            VStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("**\(percent)%** read")
-                    CellGauge(percent: percent, meaning: "Read so far").animation(.easeOut(duration: 0.4), value: percent)
-                }
+        Headline(.condition(.busy), title: job.stopping ? "Stopping" : "Checking this \(job.drive.kind.noun)",
+                 text: "macsmart reads all of it once. " + (volume.map { "You can keep using \($0), but it will be slow until this ends." } ?? "This changes nothing on it.")) {
+            Button("Stop Check") { model.stop() }.disabled(job.stopping)
+        }
+        DeviceRow(picture: DevicePicture(job.drive, report: model.latest(job.drive).map { ReportText($0.report) })) {
+            VStack(alignment: .leading, spacing: 24) {
+                JobGauge(percent: percent, what: "read")
                 TimelineView(.periodic(from: job.started, by: 1)) { context in FactGrid(facts: facts(at: context.date)) }
-                Button("Stop Check") { model.stop() }.controlSize(.large).disabled(job.stopping)
             }
         }
         if job.progress.unreadableAreas > 0 {
@@ -151,7 +154,7 @@ struct CheckJobView: View {
         let left = percent >= 2 && elapsed >= 10 ? ReadCheckReport.duration(elapsed / Double(percent) * Double(100 - percent)) : nil
         let areas = job.progress.unreadableAreas
         return [.init(label: "Running for", value: ReadCheckReport.duration(elapsed.rounded(.down))),
-                .init(label: "Time left", value: left.map { "About \($0)" } ?? "Working it out"),
+                .init(label: "Time left", value: left.map { "About \($0)" } ?? "Working it out", isMissing: left == nil),
                 .init(label: "Unreadable areas", value: areas == 0 ? "None so far" : "\(areas)")]
     }
 }
@@ -173,128 +176,6 @@ struct KnownFacts: View {
     }
 }
 
-/// The stick or card on the left, facts about it on the right; stacked in a narrow window.
-struct MediaRow<Detail: View>: View {
-    let drive: DriveInfo
-    @ViewBuilder var detail: Detail
-
-    var body: some View {
-        if drive.kind == .drive {
-            DriveRow(caption: drive.adapter) { LabelText(title: drive.size, subtitle: "In \(drive.adapter)"); BlankSpace() } detail: { detail }
-        } else {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 44) {
-                    picture
-                    detail.frame(minWidth: 320, idealWidth: 320, maxWidth: 520, alignment: .topLeading)
-                }
-                VStack(alignment: .leading, spacing: 28) { picture; detail }
-            }
-        }
-    }
-
-    private var picture: some View {
-        VStack(spacing: 10) {
-            if drive.kind == .flashDrive {
-                StickDrawing { LabelText(title: drive.title, subtitle: "\(drive.size) flash drive") }
-            } else {
-                CardDrawing(locked: drive.card?.locked == true) {
-                    LabelText(title: drive.card?.maker ?? "Memory card", subtitle: [drive.card?.type, drive.size].compactMap { $0 }.joined(separator: ", "))
-                }
-            }
-            Text(caption).font(.system(size: 12)).foregroundStyle(Theme.secondary).multilineTextAlignment(.center)
-        }
-        .frame(width: 340)
-    }
-
-    private var caption: String {
-        switch drive.kind {
-        case .builtInCard: "In the Mac’s SD card slot"
-        case .card: "In \(drive.adapter), \(drive.usbID)"
-        default: drive.usbID
-        }
-    }
-}
-
-/// A USB stick: a metal body with a printed label, and the plug.
-struct StickDrawing<Label: View>: View {
-    @ViewBuilder var label: Label
-
-    var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) { label }
-                .foregroundStyle(Theme.print)
-                .padding(14)
-                .frame(maxWidth: .infinity, minHeight: 84, alignment: .leading)
-                .background(Theme.paper, in: RoundedRectangle(cornerRadius: 3))
-                .padding(14)
-                .background { RoundedRectangle(cornerRadius: 14).fill(Theme.metal).accessibilityHidden(true) }
-            HStack(spacing: 0) {
-                VStack(spacing: 18) { hole; hole }
-            }
-            .frame(width: 54, height: 70)
-            .background(Theme.freeCell, in: UnevenEnd(radius: 3))
-            .accessibilityHidden(true)
-        }
-    }
-
-    private var hole: some View { RoundedRectangle(cornerRadius: 1.5).fill(Theme.connector).frame(width: 13, height: 13) }
-}
-
-/// An SD card from the front: the cut corner, and the lock switch on its left side.
-struct CardDrawing<Label: View>: View {
-    let locked: Bool
-    @ViewBuilder var label: Label
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) { label }
-            .foregroundStyle(Theme.print)
-            .padding(14)
-            .frame(width: 158, height: 128, alignment: .topLeading)
-            .background(Theme.paper, in: RoundedRectangle(cornerRadius: 3))
-            .padding(.top, 56)
-            .padding([.horizontal, .bottom], 16)
-            .background { CutCorner(cut: 34, radius: 9).fill(Theme.metal).accessibilityHidden(true) }
-            .overlay(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 2).fill(Theme.screw).frame(width: 7, height: 38)
-                    .overlay(alignment: locked ? .bottom : .top) {
-                        RoundedRectangle(cornerRadius: 2).fill(Theme.paper).frame(width: 9, height: 16)
-                    }
-                    .offset(x: -2, y: 40)
-                    .accessibilityElement()
-                    .accessibilityLabel(locked ? "Lock switch on" : "Lock switch off")
-            }
-    }
-}
-
-private struct CutCorner: Shape {
-    let cut, radius: CGFloat
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: r.minX + radius, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX - cut, y: r.minY))
-        p.addLine(to: CGPoint(x: r.maxX, y: r.minY + cut))
-        p.addArc(tangent1End: CGPoint(x: r.maxX, y: r.maxY), tangent2End: CGPoint(x: r.minX, y: r.maxY), radius: radius)
-        p.addArc(tangent1End: CGPoint(x: r.minX, y: r.maxY), tangent2End: CGPoint(x: r.minX, y: r.minY), radius: radius)
-        p.addArc(tangent1End: CGPoint(x: r.minX, y: r.minY), tangent2End: CGPoint(x: r.maxX, y: r.minY), radius: radius)
-        p.closeSubpath()
-        return p
-    }
-}
-
-/// Square where the plug leaves the body, slightly rounded at its tip.
-private struct UnevenEnd: Shape {
-    let radius: CGFloat
-    func path(in r: CGRect) -> Path {
-        var p = Path()
-        p.move(to: r.origin)
-        p.addArc(tangent1End: CGPoint(x: r.maxX, y: r.minY), tangent2End: CGPoint(x: r.maxX, y: r.maxY), radius: radius)
-        p.addArc(tangent1End: CGPoint(x: r.maxX, y: r.maxY), tangent2End: CGPoint(x: r.minX, y: r.maxY), radius: radius)
-        p.addLine(to: CGPoint(x: r.minX, y: r.maxY))
-        p.closeSubpath()
-        return p
-    }
-}
-
 extension DriveInfo {
     var shortName: String { kind == .drive ? "Drive" : kind == .flashDrive ? "Flash Drive" : "Card" }
 
@@ -309,7 +190,7 @@ extension DriveInfo {
         } else {
             if linkSpeed > 0 { f.append(.init(label: "Connection", value: DriveInfo.speed(linkSpeed))) }
             if withErrors, let errors { f.append(.init(label: "Errors macOS has seen", value: errors == 0 ? "None" : "\(errors)", note: "Since it was plugged in")) }
-            if kind == .card { f.append(.init(label: "Maker and age", value: "Unknown", note: "The reader doesn’t pass them on. A Mac’s own SD slot does.")) }
+            if kind == .card { f.append(.init(label: "Maker and age", value: "Unknown", note: "The reader doesn’t pass them on. A Mac’s own SD slot does.", isMissing: true)) }
         }
         return f
     }

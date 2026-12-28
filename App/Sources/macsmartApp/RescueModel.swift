@@ -215,6 +215,8 @@ import MacSmartRescue
     /// Quitting would cut something off.
     var isBusy: Bool { phase == .copying || phase == .connecting || saving != nil }
     var isSearching: Bool { stage != nil }
+    /// Nobody has searched for anything else yet, so "0 photos" would be wrong about a card full of them.
+    var hasOnlyFolders: Bool { showsFolders && folders != nil && items.isEmpty && !isSearching && summary?.searchedByContent != true }
     var map: CopyMap? { source?.map }
     var free: UInt64? { RescueCopies.free(at: folder) }
 

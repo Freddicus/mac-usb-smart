@@ -73,9 +73,10 @@ import Testing
     p.take("  90% left")
     #expect(p.step == .testing(percentDone: 10))
     p.take("Stopping the self-test...")
-    #expect(p.step == .stopping)
+    #expect(p.step == .stopping && p.percentTested == 10)
     p.take("Waiting for Jam Pool to come back...")
     #expect(p.step == .remounting("Jam Pool"))
+    #expect(p.percentTested == 10, "a test that was stopped never came further")
     p.take("  Jam Pool did not come back. Unplug and replug all of the AppleRAID set's drives.")
     #expect(p.notBack == ["Jam Pool did not come back. Unplug and replug all of the AppleRAID set's drives."])
 }

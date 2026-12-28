@@ -38,6 +38,10 @@ enum Theme {
     static let usedCell = Color(light: 0x1257B8, dark: 0x1257B8)
     static let freeCell = Color(light: 0xD3DBE0, dark: 0xB8C3CA)
 
+    /// A gauge on the page itself. In dark mode what is still to come must be darker than what is done.
+    static let done = Color(light: 0x1257B8, dark: 0x7DB1F5)
+    static let toCome = Color(light: 0xD3DBE0, dark: 0x39444C)
+
     static let healthy = Color(light: 0x0B6B57, dark: 0x4FC4A8)
     static let watch = Color(light: 0x8A5200, dark: 0xF0B450)
     static let failing = Color(light: 0xB42318, dark: 0xFF8E82)
@@ -46,17 +50,16 @@ enum Theme {
 /// How a drive is doing, or that nobody has looked. Shape and words carry it, not only color.
 enum Condition: Equatable {
     case unread, busy
-    /// A flash drive or a memory card, before a check.
-    case noHealthData
+    /// A flash drive or a memory card, which has no health data, before a check.
+    case unchecked
     /// A check read all of it, or not.
     case readable, damaged
     case known(Verdict)
 
     var symbol: String {
         switch self {
-        case .unread: "circle.dashed"
+        case .unread, .unchecked: "circle.dashed"
         case .busy: "hourglass.circle.fill"
-        case .noHealthData: "minus.circle"
         // An outline: less of a promise than the filled one of a healthy drive.
         case .readable: "checkmark.circle"
         case .known(.healthy): "checkmark.circle.fill"
@@ -68,7 +71,7 @@ enum Condition: Equatable {
     var color: Color {
         switch self {
         case .busy: Theme.action
-        case .unread, .noHealthData, .known(.unknown): Theme.secondary
+        case .unread, .unchecked, .known(.unknown): Theme.secondary
         case .known(.healthy), .readable: Theme.healthy
         case .known(.watch): Theme.watch
         case .known(.failing), .damaged: Theme.failing
@@ -78,11 +81,11 @@ enum Condition: Equatable {
         switch self {
         case .unread: "not read yet"
         case .busy: "in use by macsmart"
-        case .noHealthData: "no health data"
+        case .unchecked: "not checked yet"
         case .readable: "all readable"
-        case .damaged: "has unreadable areas"
+        case .damaged: "unreadable areas"
         case .known(.healthy): "healthy"
-        case .known(.watch): "keep an eye on it"
+        case .known(.watch): "back it up"
         case .known(.failing): "failing"
         case .known(.unknown): "no verdict"
         }

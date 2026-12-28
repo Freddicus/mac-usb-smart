@@ -201,7 +201,7 @@ import SwiftUI
         let readable = check(drive)?.report.outcome == .passed && drive.drivesInAdapter == 1
         if let verdict, verdict != .unknown || !readable { return .known(verdict) }
         if readable { return .readable }
-        return drive.kind == .drive ? .unread : .noHealthData
+        return drive.kind == .drive ? .unread : .unchecked
     }
 
     func refresh() {

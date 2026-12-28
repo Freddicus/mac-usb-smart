@@ -41,8 +41,10 @@ struct GalleryView: View {
             // Gets the height it needs before the pictures get theirs. A fixed size would do that too, but then
             // the window's smallest height is that of these texts at their narrowest.
             Notices(rescue: rescue).layoutPriority(1)
-            GalleryBar(rescue: rescue)
-            Divider()
+            if !rescue.hasOnlyFolders {
+                GalleryBar(rescue: rescue)
+                Divider()
+            }
             files.frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
             SaveBar(rescue: rescue)
@@ -162,11 +164,6 @@ private struct SavedNote: View {
 private struct GalleryBar: View {
     @ObservedObject var rescue: RescueModel
 
-    private struct HiddenToggle: View {
-        @ObservedObject var folders: LinuxFolders
-        var body: some View { Toggle("Show Hidden Files", isOn: $folders.showsHidden).toggleStyle(.checkbox).fixedSize() }
-    }
-
     @ViewBuilder private var choices: some View {
         Menu {
             Picker("Show", selection: $rescue.shown) { ForEach(RescueModel.Shown.allCases, id: \.self) { Text(RescueText.shown($0)).tag($0) } }.pickerStyle(.inline).labelsHidden()
@@ -188,7 +185,7 @@ private struct GalleryBar: View {
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             Spacer(minLength: 8)
-            if rescue.showsFolders, let f = rescue.folders { HiddenToggle(folders: f) } else { choices }
+            if !rescue.showsFolders { choices }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
@@ -419,7 +416,7 @@ private struct SaveBar: View {
     private struct Main: ViewModifier {
         let isOn: Bool
         func body(content: Content) -> some View {
-            if isOn { content.buttonStyle(.borderedProminent).keyboardShortcut("s") } else { content }
+            if isOn { content.buttonStyle(ActionButton()).keyboardShortcut("s") } else { content }
         }
     }
 

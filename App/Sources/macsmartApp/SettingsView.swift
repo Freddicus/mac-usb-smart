@@ -23,49 +23,55 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            SwiftUI.Section("Saved reports") {
-                LabeledContent("Kept in") {
-                    VStack(alignment: .trailing, spacing: 6) {
-                        Text((model.store.directory.path as NSString).abbreviatingWithTildeInPath)
-                            .textSelection(.enabled).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
-                        HStack {
-                            if model.preferences.reportsFolder != nil { Button("Use Default") { move(to: nil) } }
-                            Button("Choose…") { chooseFolder() }
-                        }
-                        .disabled(model.job != nil)
-                    }
-                }
-                LabeledContent("History") {
+            SwiftUI.Section {
+                LabeledContent {
                     HStack {
-                        Text(history).foregroundStyle(Theme.secondary)
+                        if model.preferences.reportsFolder != nil { Button("Use Default") { move(to: nil) } }
+                        Button("Choose…") { chooseFolder() }
+                    }
+                    .disabled(model.job != nil)
+                } label: {
+                    Text("Kept in")
+                    Text((model.store.directory.path as NSString).abbreviatingWithTildeInPath).textSelection(.enabled)
+                }
+                LabeledContent {
+                    HStack {
                         Button("Show in Finder") { NSWorkspace.shared.open(model.store.directory) }.disabled(!folderExists)
                         Button("Clear…") { confirmingClear = true }.disabled(isEmpty || model.job != nil)
                     }
+                } label: {
+                    Text("History")
+                    Text(history)
                 }
                 if !model.reportsAreReachable {
                     Text("This folder isn’t there now. If it’s on another drive, connect it and open macsmart again. Until then, new reports can’t be saved.")
                         .font(.system(size: 12)).foregroundStyle(Theme.failing).fixedSize(horizontal: false, vertical: true)
                 }
+            } header: { Text("Saved reports") } footer: {
                 note("Reports hold serial numbers. macsmart doesn’t send them anywhere, but a folder that is shared or synced does.")
             }
             if !copies.isEmpty {
-                SwiftUI.Section("Copies from rescues") {
+                SwiftUI.Section {
                     ForEach(copies) { c in
                         LabeledContent {
                             HStack {
                                 Button("Open") { open(c) }
-                                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([c.url]) }
-                                Button("Move to Trash…") { unwanted = c }.disabled(model.openRescue(from: c.url) != nil)
+                                Menu {
+                                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([c.url]) }
+                                    Button("Move to Trash…") { unwanted = c }.disabled(model.openRescue(from: c.url) != nil)
+                                } label: { Image(systemName: "ellipsis").accessibilityLabel("More for this copy") }
+                                .menuIndicator(.hidden).fixedSize()
                             }
                         } label: {
                             Text(c.map.device.name)
                             Text("\(ReportText.size(c.used)), \(c.map.isComplete ? "finished" : "\(c.percent)% done"), \(c.changed.formatted(date: .abbreviated, time: .omitted))")
                         }
                     }
+                } header: { Text("Copies from rescues") } footer: {
                     note("With a copy, you can look for files again without the card or drive.")
                 }
             }
-            SwiftUI.Section("Attribute names") {
+            SwiftUI.Section {
                 Picker("Take them from", selection: $choice) {
                     Text("smartmontools, if installed").tag(Names.automatic)
                     Text("A drivedb.h file of your own").tag(Names.file)
@@ -76,9 +82,10 @@ struct SettingsView: View {
                 }
                 Text(names.text).font(.system(size: 12)).foregroundStyle(names.isProblem ? Theme.failing : Theme.secondary)
                     .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            } header: { Text("Attribute names") } footer: {
                 note("The next read uses this. The verdict doesn’t depend on it, apart from a few SSDs that reuse a number.")
             }
-            SwiftUI.Section("Notifications") {
+            SwiftUI.Section {
                 Toggle("Tell me when a check, self-test or rescue is over", isOn: $announces)
                 if announces && !notificationsAllowed {
                     LabeledContent {
@@ -86,21 +93,24 @@ struct SettingsView: View {
                             if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") { NSWorkspace.shared.open(url) }
                         }
                     } label: { Text("macOS doesn’t let macsmart show notifications.").font(.system(size: 12)).foregroundStyle(Theme.failing) }
-                } else {
-                    note("Only while you’re in another app.")
                 }
+            } header: { Text("Notifications") } footer: {
+                if !announces || notificationsAllowed { note("Only while you’re in another app.") }
             }
-            SwiftUI.Section("Helper") {
-                LabeledContent("Reads drives as root, when you ask") {
+            SwiftUI.Section {
+                LabeledContent {
                     HStack {
-                        Text(helperState).foregroundStyle(Theme.secondary)
                         switch model.helper {
                         case .ready: Button("Turn Off") { turnOff() }.disabled(model.isBusy)
                         case .needsApproval: Button("Open System Settings") { model.openApprovalSettings() }
                         case .notInstalled: EmptyView()
                         }
                     }
+                } label: {
+                    Text("Reads drives as root, when you ask")
+                    Text(helperState)
                 }
+            } header: { Text("Helper") } footer: {
                 note(model.helper == .ready ? "Turn it off before you delete macsmart." : "macsmart sets it up when you next read or check something.")
             }
         }
@@ -137,7 +147,8 @@ struct SettingsView: View {
     }
 
     private func note(_ s: String) -> some View {
-        Text(s).font(.system(size: 12)).foregroundStyle(Theme.secondary).fixedSize(horizontal: false, vertical: true)
+        Text(s).font(.system(size: 12)).foregroundStyle(Theme.secondary).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10)
     }
 
     private var isEmpty: Bool { model.saved.isEmpty && model.savedChecks == 0 }

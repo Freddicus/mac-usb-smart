@@ -22,7 +22,6 @@ struct DetailView: View {
         } else if let blocked = model.blocked, blocked.drive == model.selectedDrive?.id {
             if blocked.why == .approval { ApprovalView { model.dismissBlocked() } } else { PrivacyView { model.dismissBlocked() } }
         } else if let report = model.selectedReport {
-            if let drive = model.selectedDrive, let trouble = model.troubles[drive.id] { TroubleNote(trouble: trouble) }
             // Its own identity per report, so that a serial number shown for one stays hidden for the next.
             ReportView(saved: report, drive: model.selectedDrive).id(report.id)
         } else if let drive = model.selectedDrive, drive.kind != .drive {
@@ -35,8 +34,11 @@ struct DetailView: View {
     }
 }
 
-/// Text and pictures that scroll as one.
+/// Text and pictures that scroll as one. In this order, on every page: the headline with what to do, the device, what
+/// was found, and what else can be done.
 struct Page<Content: View>: View {
+    /// Of the widest thing on it. The rest of a big window stays empty, rather than tear a row apart.
+    static var width: CGFloat { 864 }
     @ViewBuilder var content: Content
 
     var body: some View {
@@ -55,31 +57,25 @@ struct ReportView: View {
     let saved: SavedReport
     /// nil when the drive isn't connected.
     let drive: DriveInfo?
-    @State private var showsSerial = false
 
     var body: some View {
         let text = ReportText(saved.report)
-        let damage = drive.flatMap(model.damage)
+        let damage = drive.flatMap(model.damage), trouble = drive.flatMap { model.troubles[$0.id] }
+        let isUrgent = damage != nil || text.verdict == .failing
         if let drive, let damage {
             DamageHeadline(drive: drive, text: damage, more: text.verdict == .healthy ? "The drive’s own health data doesn’t show this." : nil)
-        } else {
-            Headline(condition: .known(text.verdict), title: text.headline, text: text.explanation)
-            if text.verdict == .failing { FinderButton(drive: drive) }
-        }
-        if let drive { RescueSection(drive: drive); LinuxSection(drive: drive) }
-        DriveRow(caption: saved.adapter) {
-            LabelText(title: text.model, subtitle: text.kind)
-            if let life = text.lifeUsed {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text("**\(life)%** of its write life used")
-                    CellGauge(percent: life, meaning: "Write life used")
-                }
-            } else if let why = text.lifeMissing {
-                Text(why).foregroundStyle(Theme.faintPrint)
+        } else if let drive, text.verdict == .failing, model.openable(drive).first != nil {
+            Headline(.condition(.known(.failing)), title: text.headline, text: text.explanation) { FinderButton(drive: drive) }
+        } else if let drive, text.isWorthAnotherRead {
+            Headline(.condition(.known(.unknown)), title: text.headline, text: text.explanation) {
+                Button("Read Again") { model.start(.read, on: drive) }.buttonStyle(ActionButton()).disabled(model.isBusy)
             }
-            Spacer(minLength: 0)
-            footer(text)
-        } detail: {
+        } else {
+            Headline(.condition(.known(text.verdict)), title: text.headline, text: text.explanation)
+        }
+        if let trouble { TroubleNote(trouble: trouble) }
+        if isUrgent, let drive { RescueSection(drive: drive) }
+        DeviceRow(picture: drive.map { DevicePicture($0, report: text) } ?? DevicePicture(text, adapter: saved.adapter)) {
             FactGrid(facts: text.facts)
         }
         if !text.findings.isEmpty {
@@ -92,79 +88,25 @@ struct ReportView: View {
                 ForEach(text.problems, id: \.self) { Paragraph($0).foregroundStyle(Theme.secondary) }
             }
         }
-        if let drive { SelfTestSection(drive: drive, saved: saved, verdict: damage == nil ? text.verdict : .failing) }
+        if let drive {
+            CheckResult(drive: drive)
+            if isUrgent {
+                Section(title: "Self-tests can wait") {
+                    Paragraph("Copy your files first. An extended test works the whole drive, which can take hours.")
+                }
+            }
+            ActionList(title: "What you can do", actions: actions(drive, text, isUrgent: isUrgent))
+        }
+    }
+
+    private func actions(_ drive: DriveInfo, _ text: ReportText, isUrgent: Bool) -> [PageAction] {
+        let can = DeviceActions(model: model, drive: drive)
+        var a: [PageAction] = isUrgent ? [] : can.unmounted
+        a += can.linux
+        if !isUrgent, saved.report.selfTests != nil { a += can.selfTests(saved) }
         // The self-tests do this better, where there are any.
-        if let drive, text.verdict == .unknown || model.check(drive) != nil { CheckSection(drive: drive) }
-        if let drive { ImageSection(drive: drive) }
-        if model.readingCount > 0 {
-            Button("Show all \(model.readingCount) readings") { model.readings = saved }
-                .buttonStyle(LinkButton())
-        }
-    }
-
-    private func footer(_ text: ReportText) -> some View {
-        HStack(alignment: .firstTextBaseline) {
-            if let f = text.firmware { Text("Firmware \(f)").foregroundStyle(Theme.faintPrint) }
-            Spacer(minLength: 8)
-            if let serial = text.serial {
-                // Hidden at first, so a screenshot is safe to share.
-                if showsSerial {
-                    Text(serial).textSelection(.enabled)
-                } else {
-                    Button("Show serial number") { showsSerial = true }
-                        .buttonStyle(.plain).foregroundStyle(Theme.usedCell)
-                }
-            }
-        }
-        .font(.system(size: 12))
-        .lineLimit(1)
-    }
-}
-
-struct LabelText: View {
-    let title, subtitle: String
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title).font(.system(size: 18, weight: .semibold)).textSelection(.enabled)
-            Text(subtitle).foregroundStyle(Theme.faintPrint)
-        }
-    }
-}
-
-struct SelfTestSection: View {
-    @EnvironmentObject private var model: AppModel
-    let drive: DriveInfo
-    let saved: SavedReport
-    let verdict: Verdict
-
-    var body: some View {
-        if verdict == .failing {
-            Section(title: "Self-tests can wait") {
-                Paragraph("Copy your files first. An extended test works the whole drive, which can take hours.")
-            }
-        } else if saved.report.selfTests != nil {
-            Section(title: "Have the drive test itself") {
-                Paragraph("The short test takes a minute or two. The extended test reads the whole drive\(estimate). "
-                    + (drive.volumeList.map { "\($0) stays offline until the test ends." } ?? "The drive stays offline until the test ends."))
-                HStack(spacing: 10) {
-                    Button("Run Short Test") { model.start(.shortTest, on: drive) }
-                    Button("Run Extended Test…") { model.confirmingExtendedTest = true }
-                }
-                .controlSize(.large)
-                .disabled(model.isBusy)
-                .padding(.top, 4)
-            }
-        }
-    }
-
-    private var estimate: String {
-        model.estimatedMinutes(.extended, for: saved).map { ", which it expects to take \(Self.duration(minutes: $0))" } ?? ""
-    }
-
-    static func duration(minutes: Int) -> String {
-        if minutes < 100 { return "about \(minutes) minute\(minutes == 1 ? "" : "s")" }
-        let hours = (Double(minutes) / 60).rounded()
-        return "about \(Int(hours)) hours"
+        if text.verdict == .unknown || model.check(drive) != nil { a += can.check }
+        return a + can.image
     }
 }
 
@@ -176,23 +118,18 @@ struct UnreadView: View {
     let trouble: AppModel.Trouble?
 
     var body: some View {
-        let volume = drive.volumeList
-        if let damage = model.damage(drive) {
+        let volume = drive.volumeList, damage = model.damage(drive)
+        if let damage {
             DamageHeadline(drive: drive, text: damage)
+            RescueSection(drive: drive)
         } else {
-            Headline(condition: .unread, title: "This drive hasn’t been read yet",
+            Headline(.condition(.unread), title: "This drive hasn’t been read yet",
                      text: volume.map { "Reading it takes \($0) offline for a few seconds. It comes back by itself." }
-                        ?? "Reading it takes a few seconds.")
+                        ?? "Reading it takes a few seconds.") { read.buttonStyle(ActionButton()) }
         }
         if let trouble { TroubleNote(trouble: trouble) }
-        RescueSection(drive: drive)
-        LinuxSection(drive: drive)
-        DriveRow(caption: "\(drive.adapter), \(drive.usbID)") {
-            LabelText(title: drive.size, subtitle: "Model appears after the first read")
-            BlankSpace()
-        } detail: {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("What happens").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+        DeviceRow(picture: DevicePicture(drive, unread: "Model appears after the first read")) {
+            Section(title: "What happens") {
                 VStack(alignment: .leading, spacing: 12) {
                     if let volume {
                         point("macsmart unmounts \(volume). If a file on it is still open, it stops there and changes nothing.")
@@ -208,18 +145,28 @@ struct UnreadView: View {
                     }
                     point("macsmart asks the drive for its health data. It never writes to the drive.")
                 }
-                Button(volume.map { "Unmount \($0) and Read" } ?? "Read Drive") { model.start(.read, on: drive) }
-                    .buttonStyle(ActionButton())
-                    .disabled(model.isBusy)
+                .padding(.top, 2)
             }
         }
-        if trouble != nil || model.check(drive) != nil { CheckSection(drive: drive) }
-        ImageSection(drive: drive)
+        CheckResult(drive: drive)
         if model.helper != .ready {
             Section(title: "The first time only") {
                 Paragraph("Talking to a drive directly needs your permission twice. macOS asks you to turn on macsmart’s helper in System Settings, and then whether it may use files on a removable volume.")
             }
         }
+        ActionList(title: "What you can do", actions: actions(isDamaged: damage != nil))
+    }
+
+    private var read: some View {
+        Button(drive.volumeList.map { "Unmount \($0) and Read" } ?? "Read Drive") { model.start(.read, on: drive) }.disabled(model.isBusy)
+    }
+
+    private func actions(isDamaged: Bool) -> [PageAction] {
+        let can = DeviceActions(model: model, drive: drive)
+        var a: [PageAction] = isDamaged ? [PageAction("Read its health data", "The drive’s own view of how it’s doing. \(drive.volumeList.map { "Takes \($0) offline for a few seconds." } ?? "Takes a few seconds.")") { read }] : can.unmounted
+        a += can.linux
+        if trouble != nil || model.check(drive) != nil { a += can.check }
+        return a + can.image
     }
 
     private func point(_ s: String) -> some View {
@@ -236,15 +183,10 @@ struct ApprovalView: View {
     let dismiss: () -> Void
 
     var body: some View {
-        Headline(condition: .unread, symbol: "lock.shield", title: "Approve macsmart’s helper",
-                 text: "macOS wants your OK before macsmart can talk to a drive directly. You only do this once.")
-        Section(title: "In System Settings") {
-            Paragraph("Under Login Items & Extensions, find macsmart in the list of background items and turn it on. Then come back here.")
-            HStack(spacing: 10) {
-                Button("Open System Settings") { model.openApprovalSettings() }.buttonStyle(ActionButton())
-                Button("Not Now", action: dismiss).controlSize(.large)
-            }
-            .padding(.top, 6)
+        Headline(.needsApproval, title: "Approve macsmart’s helper",
+                 text: "macOS wants your OK before macsmart can talk to a drive directly. In System Settings, under Login Items & Extensions, find macsmart in the list of background items and turn it on. Then come back here. You only do this once.") {
+            Button("Open System Settings") { model.openApprovalSettings() }.buttonStyle(ActionButton())
+            Button("Not Now", action: dismiss)
         }
         Section(title: "What the helper can do") {
             Paragraph("It reads a drive’s health data, starts or stops the drive’s own self-tests, and reads a drive, stick or card to check it or to get files off it. It never writes to one. It does so only when this app asks. It quits when it has nothing to do.")
@@ -259,15 +201,10 @@ struct PrivacyView: View {
     let dismiss: () -> Void
 
     var body: some View {
-        Headline(condition: .unread, symbol: "lock.shield", title: "macOS didn’t let macsmart use this drive",
-                 text: "Nothing was unmounted or read. macsmart needs access to removable volumes, which macOS gives only with your OK.")
-        Section(title: "In System Settings") {
-            Paragraph("Under Privacy & Security, open Files & Folders, find macsmart and turn on Removable Volumes. Then \(isRescue ? "try again" : "read the drive again").")
-            HStack(spacing: 10) {
-                Button("Open System Settings") { model.openPrivacySettings() }.buttonStyle(ActionButton())
-                Button("Not Now", action: dismiss).controlSize(.large)
-            }
-            .padding(.top, 6)
+        Headline(.needsApproval, title: "macOS didn’t let macsmart use this drive",
+                 text: "Nothing was unmounted or read. In System Settings, under Privacy & Security, open Files & Folders, find macsmart and turn on Removable Volumes. Then \(isRescue ? "try again" : "read the drive again").") {
+            Button("Open System Settings") { model.openPrivacySettings() }.buttonStyle(ActionButton())
+            Button("Not Now", action: dismiss)
         }
         Section(title: "Why it asks for that") {
             Paragraph(isRescue ? "macOS counts everything that is plugged in as a removable volume, also what it can’t open itself. What macsmart reads stays on this Mac."
@@ -284,27 +221,13 @@ struct JobView: View {
     let report: SavedReport?
 
     var body: some View {
-        Headline(condition: .busy, title: title, text: text)
-        DriveRow(caption: job.drive.adapter) {
-            if let known = report.map({ ReportText($0.report) }) {
-                LabelText(title: known.model, subtitle: known.kind)
-            } else {
-                LabelText(title: job.drive.size, subtitle: "Reading the model…")
-            }
-            if case .testing(let done) = job.progress.step {
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(done.map { "**\($0)%** tested" } ?? "Waiting for the first progress report")
-                    CellGauge(percent: done ?? 0, meaning: "Self-test progress")
-                        .animation(.easeOut(duration: 0.4), value: done)
-                }
-            } else if isTest, report != nil {
-                CellGauge(percent: 0, meaning: "Self-test progress")
-            } else {
-                BlankSpace()
-            }
-        } detail: {
-            VStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 13) {
+        Headline(.condition(.busy), title: title, text: text) {
+            Button(isTest ? "Stop Test" : "Stop") { model.stop() }.disabled(job.stopping)
+        }
+        DeviceRow(picture: DevicePicture(job.drive, report: report.map { ReportText($0.report) }, unread: "Reading the model…")) {
+            VStack(alignment: .leading, spacing: 24) {
+                if isTest { JobGauge(percent: job.progress.percentTested, what: "tested") }
+                VStack(alignment: .leading, spacing: 11) {
                     ForEach(steps, id: \.title) { StepRow(step: $0) }
                 }
                 if isTest {
@@ -312,9 +235,6 @@ struct JobView: View {
                         FactGrid(facts: times(at: context.date))
                     }
                 }
-                Button(isTest ? "Stop Test" : "Stop") { model.stop() }
-                    .controlSize(.large)
-                    .disabled(job.stopping)
             }
         }
         if isTest {
@@ -333,7 +253,7 @@ struct JobView: View {
         case .read: "Reading this drive"
         case .shortTest: "This drive is testing itself"
         case .extendedTest: "This drive is testing itself"
-        case .check, .serve: "Reading all of it"
+        case .check, .serve: "Checking this drive"
         }
     }
 
@@ -348,7 +268,7 @@ struct JobView: View {
         let style = Duration.UnitsFormatStyle(allowedUnits: [.hours, .minutes, .seconds], width: .abbreviated, maximumUnitCount: 2)
         let elapsed = max(0, Int(now.timeIntervalSince(job.started)))
         return [.init(label: "Running for", value: Duration.seconds(elapsed).formatted(style)),
-                .init(label: "The drive’s estimate", value: job.progress.estimatedMinutes.map { Duration.seconds($0 * 60).formatted(style) } ?? "None")]
+                .init(label: "The drive’s estimate", value: job.progress.estimatedMinutes.map { Duration.seconds($0 * 60).formatted(style) } ?? "None", isMissing: job.progress.estimatedMinutes == nil)]
     }
 
     struct Step { var title: String; var state: State; enum State { case done, now, later } }
@@ -379,7 +299,7 @@ struct JobView: View {
                     switch step.state {
                     case .done: Image(systemName: "checkmark").foregroundStyle(Theme.healthy)
                     case .now: ProgressView().controlSize(.small)
-                    case .later: Circle().fill(Theme.freeCell).frame(width: 6, height: 6)
+                    case .later: Circle().fill(Theme.toCome).frame(width: 6, height: 6)
                     }
                 }
                 .frame(width: 18, height: 18)
@@ -398,31 +318,31 @@ struct NoDrivesView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        Headline(condition: .unread, symbol: "cable.connector", title: "Plug in a drive",
+        Headline(nil, title: "Plug in a drive",
                  text: "Connect a SATA drive with a USB adapter, dock or enclosure. It shows up here by itself. So do flash drives and memory cards.")
         DriveDrawing { BlankSpace() }.frame(width: 340)
-        Section(title: "Have an image of a card or drive?") {
-            Paragraph("macsmart can look for files in it, without the device. Drop it on this window, or choose it here.")
-            Button("Open Disk Image…") { model.chooseCopy() }.controlSize(.large).padding(.top, 4)
-        }
-        Section(title: "Already have a saved report?") {
-            Paragraph("Open a folder made with “macsmart read --dump” to see it here. No drive needed.")
-            Button("Open Saved Report…") { model.chooseFolder() }.controlSize(.large).padding(.top, 4)
-        }
+        ActionList(title: "Nothing to plug in?", actions: [
+            PageAction("Open an image of a card or drive", "macsmart can look for files in it, without the device. You can also drop it on this window.") {
+                Button("Open Disk Image…") { model.chooseCopy() }
+            },
+            PageAction("Open a saved report", "A folder made with “macsmart read --dump”.") {
+                Button("Open Saved Report…") { model.chooseFolder() }
+            },
+        ])
     }
 }
 
 // MARK: - Buttons
 
-/// The one thing to do on a screen, in the blue of a USB 3 port.
+/// The one thing to do on a screen, in the blue of a USB 3 port. As high as the system's large buttons beside it.
 struct ActionButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .fontWeight(.medium)
             .foregroundStyle(.white)
-            .padding(.horizontal, 16).frame(minHeight: 34)
-            .background(Theme.button.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 14).frame(minHeight: 28)
+            .background(Theme.button.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 6))
             .opacity(enabled ? 1 : 0.45)
             .contentShape(Rectangle())
     }

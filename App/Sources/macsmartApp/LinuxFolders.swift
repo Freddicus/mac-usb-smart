@@ -182,9 +182,10 @@ private struct PathBar: View {
                 .onChange(of: folders.path) { p in reader.scrollTo(p.count, anchor: .trailing) }
             }
             if folders.isLoading { ProgressView().controlSize(.small) }
+            Toggle("Show Hidden Files", isOn: $folders.showsHidden).toggleStyle(.checkbox).fixedSize()
         }
         .padding(.horizontal, 20)
-        .frame(height: 38)
+        .frame(height: 42)
     }
 
     @ViewBuilder private func step(_ name: String, depth: Int) -> some View {
