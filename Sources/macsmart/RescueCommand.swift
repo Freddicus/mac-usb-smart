@@ -188,7 +188,7 @@ private func explain(_ error: Error) -> String {
 }
 
 /// As a shell wants it. Left alone if it is plain.
-private func shellQuoted(_ s: String) -> String {
+func shellQuoted(_ s: String) -> String {
     let plain = !s.isEmpty && s.utf8.allSatisfy { c in
         (0x30...0x39).contains(c) || (0x41...0x5A).contains(c) || (0x61...0x7A).contains(c) || "/._-+,:@%".utf8.contains(c)
     }
@@ -209,7 +209,7 @@ private func callingUser() -> uid_t {
 }
 
 /// Starts `macsmart serve` as root and gives back this end of the line. `writingTo`: must be on other disks.
-private func serveDevice(_ name: String, writingTo paths: [String]) -> (ServedSource, AdapterInfo, DiskInfo) {
+func serveDevice(_ name: String, writingTo paths: [String], isImage: Bool = false) -> (ServedSource, AdapterInfo, DiskInfo) {
     let (device, disk) = findDisk(name, location: nil)
     for p in paths {
         if let own = diskHolding(path: p), device.has(volume: own, on: disk) {
@@ -218,7 +218,7 @@ private func serveDevice(_ name: String, writingTo paths: [String]) -> (ServedSo
     }
     if geteuid() == 0 { _ = callingUser() } else if !isTestImage(name) { fail("needs root to read the whole disk: run with sudo") }
     let mounted = mountedBSDNames(), inUse = device.disks.filter { mounted.contains($0.bsdName) && ($0.bsdName == disk.bsdName || $0.bsdName.hasPrefix(disk.bsdName + "s")) }
-    if !inUse.isEmpty { status("macOS has \(inUse.map(\.bsdName).joined(separator: ", ")) mounted, so you can also copy its files in Finder.") }
+    if !inUse.isEmpty, !isImage { status("macOS has \(inUse.map(\.bsdName).joined(separator: ", ")) mounted, so you can also copy its files in Finder.") }
 
     var ends: [Int32] = [0, 0]
     guard socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0 else { fail("could not start: \(String(cString: strerror(errno)))") }
@@ -242,7 +242,7 @@ private func serveDevice(_ name: String, writingTo paths: [String]) -> (ServedSo
 }
 
 /// For good: there is no way back to root from here, and that is tried out.
-private func dropRoot() {
+func dropRoot() {
     guard geteuid() == 0 else { return }
     let uid = callingUser()
     guard let user = getpwuid(uid) else { fail("there is no user with the number \(uid)", code: 2) }
@@ -263,7 +263,10 @@ private func isTestImage(_ name: String) -> Bool {
 
 // MARK: Copying
 
-private func copyDevice(_ s: ServedSource, _ known: CopyMap.Device, _ label: String, to url: URL, tryingAgain: Bool, target: String?) -> DeviceCopy {
+/// What `macsmart image` wants said and noted.
+struct ImageWish { let comesBack: Bool }
+
+func copyDevice(_ s: ServedSource, _ known: CopyMap.Device, _ label: String, to url: URL, tryingAgain: Bool, target: String? = nil, image: ImageWish? = nil) -> DeviceCopy {
     let copy: DeviceCopy
     do {
         if FileManager.default.fileExists(atPath: url.path) {
@@ -289,7 +292,10 @@ private func copyDevice(_ s: ServedSource, _ known: CopyMap.Device, _ label: Str
         }
     } catch { fail(explain(error)) }
 
-    status("Copying \(label) to \(url.path). Nothing is written to the device. Ctrl-C stops it, and the same command goes on later.")
+    if image?.comesBack == true { copy.markComesBack() }
+    // Once its volumes were mounted again, an image has to start over.
+    let goesOn = image?.comesBack != true
+    status("Copying \(label) to \(url.path). Nothing is written to the device. Ctrl-C stops it" + (goesOn ? ", and the same command goes on later." : "."))
     let awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleSystemSleepDisabled], reason: "copying a device")
     defer { ProcessInfo.processInfo.endActivity(awake) }
     let line = StatusLine(), started = ProcessInfo.processInfo.systemUptime, before = copy.map.done.total
@@ -304,7 +310,7 @@ private func copyDevice(_ s: ServedSource, _ known: CopyMap.Device, _ label: Str
         line.show(text)
     }
     line.end()
-    let again = "Run the same command again to go on.", map = copy.map
+    let again = goesOn ? "Run the same command again to go on." : "To try again, start a new image: this one can't go on, because \(label) is mounted again.", map = copy.map
     let percent = map.size == 0 ? 100 : Int(Double(map.done.total) / Double(map.size) * 100)
     switch ending {
     case .finished where !map.isComplete:
@@ -317,9 +323,12 @@ private func copyDevice(_ s: ServedSource, _ known: CopyMap.Device, _ label: Str
     case .finished:
         status(badShown > 0 || !copy.map.unreadable.isEmpty ? "Copied, but \(Fmt.bytes(copy.map.unreadable.total)) could not be read. Don't use this device for anything you want to keep." : "All of it is copied.")
         return copy
-    case .stopped: copy.close(); s.close(); status("Stopped at \(copy.map.done.total * 100 / max(1, s.size))%. \(again)"); exit(130)
+    case .stopped: copy.close(); s.close(); status("Stopped at \(copy.map.done.total * 100 / max(1, s.size))%. \(again)"); restoreVolumes(); exit(130)
     case .gone:
         copy.close(); s.close()
+        if !goesOn {
+            fail("the device stopped responding at \(percent)%, so there is no complete image. If that happens again, it may be failing. Then get its files off first: sudo macsmart rescue \(shellQuoted(CommandLine.arguments.dropFirst(2).first ?? "diskN")) --copy another.img --to Rescued", code: 5)
+        }
         if tryingAgain {
             fail("""
             the device dropped out again. \(percent)% is copied. Each of those places can cost another replug, so stop whenever you like, and save the files from what there is:

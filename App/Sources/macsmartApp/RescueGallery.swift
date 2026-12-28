@@ -42,7 +42,7 @@ struct GalleryView: View {
     }
 
     @ViewBuilder private var files: some View {
-        if rescue.visible.isEmpty { empty } else if rescue.asList[rescue.tab] == true { FileTable(rescue: rescue).id(rescue.generation) } else { FileGrid(rescue: rescue).id(rescue.generation) }
+        if rescue.showsFolders, let f = rescue.folders { FoldersView(rescue: rescue, folders: f) } else if rescue.visible.isEmpty { empty } else if rescue.asList[rescue.tab] == true { FileTable(rescue: rescue).id(rescue.generation) } else { FileGrid(rescue: rescue).id(rescue.generation) }
     }
 
     private var empty: some View {
@@ -134,13 +134,14 @@ private struct SavedNote: View {
                 Text("Saved \(RescueText.files(r.saved.count)) in “\(saved.folder.lastPathComponent)”").fontWeight(.semibold)
                 if saved.bad > 0 { Text("\(saved.bad.formatted()) damaged or incomplete one\(saved.bad == 1 ? " is" : "s are") in the folder “Damaged”.") }
                 if let e = r.ended, e.problem != .stopped { Text("It ended early: \(e.problem.description).") }
+                if !saved.leftOut.isEmpty { Text(saved.leftOut).textSelection(.enabled) }
                 if failed > 0 {
                     Text("\(RescueText.files(failed)) couldn’t be saved. " + r.failed.prefix(3).map { "“\($0.name)”: \($0.problem.description)." }.joined(separator: " ")).textSelection(.enabled)
                 }
             }
             .frame(maxWidth: 600, alignment: .leading)
             Spacer(minLength: 12)
-            if !saved.left.isEmpty { Button("Save the Rest") { rescue.save(saved.left, to: saved.folder) }.disabled(rescue.isSearching || rescue.isLost) }
+            if !saved.left.isEmpty { Button("Save the Rest") { rescue.save(saved.left, to: saved.folder, leftOut: saved.leftOut) }.disabled(rescue.isSearching || rescue.isLost) }
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(r.saved.isEmpty ? [saved.folder] : r.saved.prefix(1).map(\.url)) }
             Button { rescue.dismissSaved() } label: { Image(systemName: "xmark") }.buttonStyle(.plain).foregroundStyle(Theme.secondary).accessibilityLabel("Dismiss")
         }
@@ -151,23 +152,33 @@ private struct SavedNote: View {
 private struct GalleryBar: View {
     @ObservedObject var rescue: RescueModel
 
+    private struct HiddenToggle: View {
+        @ObservedObject var folders: LinuxFolders
+        var body: some View { Toggle("Show Hidden Files", isOn: $folders.showsHidden).toggleStyle(.checkbox).fixedSize() }
+    }
+
+    @ViewBuilder private var choices: some View {
+        Menu {
+            Picker("Show", selection: $rescue.shown) { ForEach(RescueModel.Shown.allCases, id: \.self) { Text(RescueText.shown($0)).tag($0) } }.pickerStyle(.inline).labelsHidden()
+            if rescue.hasLowResolution { Toggle("Low-Resolution Copies of Clips", isOn: $rescue.lowResolution) }
+        } label: { Text(rescue.shown == .all ? "Show" : RescueText.shown(rescue.shown)) }
+        .fixedSize()
+        Picker("Layout", selection: Binding(get: { rescue.asList[rescue.tab] ?? false }, set: { rescue.asList[rescue.tab] = $0 })) {
+            Image(systemName: "square.grid.2x2").accessibilityLabel("Pictures").tag(false)
+            Image(systemName: "list.bullet").accessibilityLabel("List").tag(true)
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
+    }
+
     var body: some View {
         HStack(spacing: 12) {
-            Picker("Kind", selection: Binding(get: { rescue.tab }, set: { rescue.choose($0) })) {
-                ForEach(FileKind.allCases, id: \.self) { k in Text("\(RescueText.tab(k))  \(rescue.count(k).formatted())").tag(k) }
+            Picker("Kind", selection: Binding(get: { rescue.showsFolders ? nil : rescue.tab }, set: { $0.map(rescue.choose) ?? rescue.chooseFolders() })) {
+                if rescue.folders != nil { Text("Folders").tag(FileKind?.none) }
+                ForEach(FileKind.allCases, id: \.self) { k in Text("\(RescueText.tab(k))  \(rescue.count(k).formatted())").tag(FileKind?.some(k)) }
             }
             .pickerStyle(.segmented).labelsHidden().fixedSize()
             Spacer(minLength: 8)
-            Menu {
-                Picker("Show", selection: $rescue.shown) { ForEach(RescueModel.Shown.allCases, id: \.self) { Text(RescueText.shown($0)).tag($0) } }.pickerStyle(.inline).labelsHidden()
-                if rescue.hasLowResolution { Toggle("Low-Resolution Copies of Clips", isOn: $rescue.lowResolution) }
-            } label: { Text(rescue.shown == .all ? "Show" : RescueText.shown(rescue.shown)) }
-            .fixedSize()
-            Picker("Layout", selection: Binding(get: { rescue.asList[rescue.tab] ?? false }, set: { rescue.asList[rescue.tab] = $0 })) {
-                Image(systemName: "square.grid.2x2").accessibilityLabel("Pictures").tag(false)
-                Image(systemName: "list.bullet").accessibilityLabel("List").tag(true)
-            }
-            .pickerStyle(.segmented).labelsHidden().fixedSize()
+            if rescue.showsFolders, let f = rescue.folders { HiddenToggle(folders: f) } else { choices }
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 10)
@@ -325,7 +336,7 @@ private struct SaveBar: View {
     /// Chosen, but there may not be room for them.
     @State private var tight: Tight?
 
-    private struct Tight { let items: [RescueItem], folder: URL, needed: UInt64, free: UInt64 }
+    private struct Tight { let items: [RescueItem], folder: URL, needed: UInt64, free: UInt64, leftOut: String }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -339,6 +350,13 @@ private struct SaveBar: View {
                 Text(rescue.stopping ? "Stopping" : words(stage)).foregroundStyle(Theme.secondary).monospacedDigit()
                 Spacer()
                 Button("Stop Searching") { rescue.stop() }.disabled(rescue.stopping)
+            } else if let n = rescue.collecting {
+                ProgressView().controlSize(.small)
+                Text(n == 0 ? "Looking through the folders" : "Looking through the folders, \(RescueText.files(n)) so far").foregroundStyle(Theme.secondary).monospacedDigit()
+                Spacer()
+                Button("Stop") { rescue.stop() }
+            } else if rescue.showsFolders, let f = rescue.folders {
+                FolderButtons(rescue: rescue, folders: f) { save($0.items, leftOut: RescueText.leftOut($0) ?? "") }
             } else {
                 let some = rescue.selection, all = rescue.all
                 Text(some.isEmpty ? "Click the ones you want" : "\(some.count.formatted()) selected, \(size(some))").foregroundStyle(Theme.secondary).monospacedDigit()
@@ -360,11 +378,31 @@ private struct SaveBar: View {
         .padding(.horizontal, 20)
         .frame(height: 58)
         .confirmationDialog("There may not be enough room", isPresented: Binding(get: { tight != nil }, set: { if !$0 { tight = nil } }), presenting: tight) { t in
-            Button("Save Anyway") { rescue.save(t.items, to: t.folder) }
-            Button("Choose Another Folder…") { save(t.items) }
+            Button("Save Anyway") { rescue.save(t.items, to: t.folder, leftOut: t.leftOut) }
+            Button("Choose Another Folder…") { save(t.items, leftOut: t.leftOut) }
         } message: { t in
             Text("The files need \(ReportText.size(t.needed)), and the disk with “\(t.folder.lastPathComponent)” has \(ReportText.size(t.free)) free. macsmart would stop when it’s full.")
         }
+    }
+
+    /// For what is selected in a Linux folder, or all of it.
+    private struct FolderButtons: View {
+        @ObservedObject var rescue: RescueModel
+        @ObservedObject var folders: LinuxFolders
+        let save: (Rescue.Collected) -> Void
+
+        var body: some View {
+            let some = folders.selection, n = folders.shown.count
+            Text(folders.isLoading ? "" : some.isEmpty ? "\(n.formatted()) item\(n == 1 ? "" : "s")\(folders.hidden > 0 ? ", \(folders.hidden.formatted()) hidden" : "")" : "\(some.count.formatted()) selected")
+                .foregroundStyle(Theme.secondary).monospacedDigit()
+            Spacer()
+            if rescue.opening != nil { ProgressView().controlSize(.small) }
+            Button("Save All of “\(short(folders.title))”…") { collect([folders.folder]) }.modifier(Main(isOn: some.isEmpty)).disabled(folders.isLoading || rescue.isLost)
+                .help("This folder with everything in it, hidden files too")
+            if !some.isEmpty { Button("Save Selected…") { collect(some) }.modifier(Main(isOn: true)).disabled(rescue.isLost) }
+        }
+        private func short(_ s: String) -> String { let c = Rescue.clean(s); return c.count > 24 ? c.prefix(22) + "…" : c }
+        private func collect(_ e: [LinuxVolume.Entry]) { Task { if let all = await rescue.collect(e) { save(all) } } }
     }
 
     /// The button that Command-S presses.
@@ -392,7 +430,7 @@ private struct SaveBar: View {
         }
     }
 
-    private func save(_ items: [RescueItem]) {
+    private func save(_ items: [RescueItem], leftOut: String = "") {
         let needed = items.reduce(0) { $0 + $1.size }, panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -401,6 +439,6 @@ private struct SaveBar: View {
         panel.message = "Choose a folder for \(RescueText.files(items.count)), \(ReportText.size(needed)). Files that are there already aren’t replaced."
         panel.prompt = "Save Here"
         guard panel.runModal() == .OK, let folder = panel.url else { return }
-        if let free = RescueCopies.free(at: folder), free < needed + 200_000_000 { tight = Tight(items: items, folder: folder, needed: needed, free: free) } else { rescue.save(items, to: folder) }
+        if let free = RescueCopies.free(at: folder), free < needed + 200_000_000 { tight = Tight(items: items, folder: folder, needed: needed, free: free, leftOut: leftOut) } else { rescue.save(items, to: folder, leftOut: leftOut) }
     }
 }

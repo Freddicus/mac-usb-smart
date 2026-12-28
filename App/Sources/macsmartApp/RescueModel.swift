@@ -16,7 +16,11 @@ import MacSmartRescue
         /// The copy isn't complete, and nothing runs.
         case paused(Copier.Ending)
         case gallery
+        /// The image is there. `whole`: with every byte of the device.
+        case imaged(whole: Bool)
     }
+    /// What the copy is for.
+    enum Purpose: Equatable { case files, image(URL) }
     enum Shown: String, CaseIterable { case all, good, bad, deleted }
     struct Saving: Equatable {
         var done = 0, count: Int
@@ -30,6 +34,8 @@ import MacSmartRescue
         let folder: URL
         /// What it didn't get to.
         let left: [RescueItem]
+        /// What a Linux folder had that isn't a file.
+        var leftOut = ""
         var bad: Int { result.saved.filter { $0.state == .damaged || $0.state == .incomplete }.count }
     }
     /// A device that may be the one we lost, or the one that a copy is of.
@@ -53,6 +59,8 @@ import MacSmartRescue
     /// What it reads from now, or read from. nil for a copy that was opened without its device.
     @Published private(set) var drive: DriveInfo?
     let size: UInt64
+    let purpose: Purpose
+    var isImage: Bool { purpose != .files }
 
     @Published private(set) var phase = Phase.choosing
     @Published private(set) var blocked: AppModel.Blocked.Why?
@@ -76,6 +84,12 @@ import MacSmartRescue
     @Published var shown = Shown.all { didSet { arrange() } }
     @Published var lowResolution = false { didSet { arrange() } }
     @Published var asList: [FileKind: Bool] = [.other: true]
+
+    /// The folders of a Linux file system, if there is one.
+    @Published private(set) var folders: LinuxFolders?
+    @Published private(set) var showsFolders = false
+    /// Files counted so far, while it looks through Linux folders before it saves them.
+    @Published private(set) var collecting: Int?
 
     @Published private(set) var saving: Saving?
     @Published private(set) var saved: Saved?
@@ -114,6 +128,15 @@ import MacSmartRescue
     /// Whether a rescue has this copy open.
     var isOpen: (URL) -> Bool = { _ in false }
 
+    /// Has macOS let go of the volumes that it could write to. Says why, if that didn't work.
+    var takeOffline: (DriveInfo) async -> AppModel.Trouble? = { _ in nil }
+    /// Mounts them again.
+    var putBack: (DriveInfo) async -> Void = { _ in }
+    /// The device whose volumes are unmounted because of this copy.
+    private(set) var takenOffline: DriveInfo?
+    /// It went on although macOS could have changed the device in between.
+    var isMixed: Bool { source?.map.isMixed == true }
+
     private let work = DispatchQueue(label: "macsmart.rescue", qos: .userInitiated)
     private var link: DeviceLink? { didSet { onLink?(link != nil || phase == .connecting) } }
     private var source: DeviceCopy?
@@ -143,7 +166,8 @@ import MacSmartRescue
     /// Turning a direct rescue into a copy, which must not be cut off halfway.
     private var making: Task<Void, Never>?
 
-    init(_ drive: DriveInfo, reader: DriveReader, copies: RescueCopies, look: @escaping () -> [DriveInfo]) {
+    init(_ drive: DriveInfo, purpose: Purpose = .files, reader: DriveReader, copies: RescueCopies, look: @escaping () -> [DriveInfo]) {
+        self.purpose = purpose
         self.drive = drive
         self.reader = reader
         self.copies = copies
@@ -152,12 +176,16 @@ import MacSmartRescue
         kind = drive.kind
         size = drive.capacity
         folder = copies.usualFolder
-        wantsCopy = RescueCopies.fits(size, free: RescueCopies.free(at: folder))
+        if case .image(let url) = purpose { folder = url.deletingLastPathComponent() } else {
+            // The folders of a Linux card are there at once, and nobody needs all of it for them.
+            wantsCopy = drive.partitionFormat == nil && RescueCopies.fits(size, free: RescueCopies.free(at: folder))
+        }
     }
 
     /// A copy from earlier, or any other image of a disk.
     init(copy url: URL, reader: DriveReader, copies: RescueCopies, look: @escaping () -> [DriveInfo]) throws {
         let source = try DeviceCopy.open(url)
+        purpose = .files
         self.source = source
         self.reader = reader
         self.copies = copies
@@ -199,7 +227,8 @@ import MacSmartRescue
     /// nil while it is still searching.
     var situation: RescueText.Situation? {
         guard let summary, stage == nil else { return isLost ? .init(noun: noun, summary: .init(), isDirect: true, isLost: true) : nil }
-        return .init(noun: noun, summary: summary, isEmpty: items.isEmpty, isDirect: isDirect, isLost: isLost, isFailing: isFailing, canGoOn: candidate != nil, canTryAgain: map?.canTryAgain == true)
+        return .init(noun: noun, summary: summary, isEmpty: items.isEmpty, isDirect: isDirect, isLost: isLost, isFailing: isFailing, canGoOn: candidate != nil, canTryAgain: map?.canTryAgain == true,
+                     wasPulledOut: folders?.volumes.contains { $0.replayed > 0 || $0.hasOldState } == true, lacksNewest: folders?.volumes.contains(where: \.hasOldState) == true)
     }
 
     /// Copies of this very device, or of one just like it.
@@ -262,21 +291,44 @@ import MacSmartRescue
         begin()
         wasAway = false
         Task {
-            guard let link = await connect(drive) else { return give(back: .choosing) }
+            guard await goOffline(drive), let link = await connect(drive) else { return await giveUp(.choosing) }
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let url = RescueCopies.newURL(in: folder, name: drive.name, size: ReportText.size(size))
+                var url = RescueCopies.newURL(in: folder, name: drive.name, size: ReportText.size(size))
+                if case .image(let chosen) = purpose { url = chosen }
                 source = try DeviceCopy.create(at: url, device: RescueModel.identity(drive), size: size)
                 copy = url
                 isOurCopy = true
                 copies.remember(url)
             } catch {
                 hangUp()
-                trouble = .init(title: "The copy couldn’t be started", text: error.localizedDescription)
-                return give(back: .choosing)
+                trouble = .init(title: isImage ? "The image couldn’t be started" : "The copy couldn’t be started", text: ReportText.sentence(error.localizedDescription))
+                return await giveUp(.choosing)
             }
             await fill(link)
         }
+    }
+
+    /// A copy whose parts come from different times is worth little, so macOS must not write to the device meanwhile.
+    private func goOffline(_ drive: DriveInfo) async -> Bool {
+        guard !drive.isAtRest else { return true }
+        let why = await takeOffline(drive)
+        if why == nil { takenOffline = drive }
+        guard !isClosed, !stopping else { return false }
+        trouble = why
+        return why == nil
+    }
+
+    /// What was unmounted for this copy is mounted again.
+    func comeBack() async {
+        guard let drive = takenOffline else { return }
+        takenOffline = nil
+        await putBack(drive)
+    }
+
+    private func giveUp(_ phase: Phase) async {
+        give(back: phase)
+        await comeBack()
     }
 
     /// Goes on with a copy, from this rescue or an earlier one.
@@ -291,7 +343,8 @@ import MacSmartRescue
         self.drive = drive
         candidate = nil
         Task {
-            guard let link = await connect(drive) else { return give(back: before) }
+            if !isDirect { guard await goOffline(drive) else { return give(back: before) } }
+            guard let link = await connect(drive, directly: isDirect) else { return give(back: before) }
             if isDirect { return await reconnect(link) }
             await endSearch()
             if let earlier {
@@ -380,7 +433,8 @@ import MacSmartRescue
     /// Only then may it call off a connection: it could be another rescue's.
     private var isLinking = false
 
-    private func connect(_ drive: DriveInfo) async -> DeviceLink? {
+    /// `directly`: what is on a Linux partition doesn't change while macOS has another one mounted.
+    private func connect(_ drive: DriveInfo, directly: Bool = false) async -> DeviceLink? {
         do { try await reader.install() } catch {
             trouble = .init(title: "macsmart couldn’t set up its helper", text: error.localizedDescription)
             return nil
@@ -395,7 +449,7 @@ import MacSmartRescue
         case .open(let l):
             // The number may have gone to another disk since the click.
             let now = look().first { $0.disk == drive.disk }
-            guard !isClosed, !stopping, l.source.size == drive.capacity, let now, now.id == drive.id, now.serial == drive.serial, now.mounts.isEmpty else {
+            guard !isClosed, !stopping, l.source.size == drive.capacity, let now, now.id == drive.id, now.serial == drive.serial, now.isAtRest || directly && now.partitionFormat != nil else {
                 DispatchQueue.global().async { l.close() }
                 if !stopping, !isClosed { trouble = .init(title: "That didn’t work", text: "Something changed while macsmart was connecting. Try it again.") }
                 return nil
@@ -426,6 +480,9 @@ import MacSmartRescue
         isLost = false
         // While it was still getting ready.
         if stopping { return pause(.stopped) }
+        folders = nil
+        showsFolders = false
+        if mayHaveChanged, source.map.done.total > 0 { source.markMixed() }
         hasChanged(false)
         phase = .copying
         started = Date()
@@ -442,13 +499,14 @@ import MacSmartRescue
         let stopped = stopping
         stopping = false
         switch ending {
-        case .finished: showFiles()
+        case .finished:
+            if isImage { await finishImage() } else { showFiles(); await comeBack() }
         case .gone where !stopped:
             phase = .paused(.gone)
             wasAway = false
             isFailing = true
             findDevice()
-            if let advice = RescueText.keepsDroppingOut(source.map, noun: noun, tryingAgain: again) {
+            if !isImage, let advice = RescueText.keepsDroppingOut(source.map, noun: noun, tryingAgain: again) {
                 tell?(advice.title, "You can save the files that macsmart has so far.")
             } else {
                 tell?("The \(noun) stopped responding", "Unplug \(name), wait ten seconds and plug it back in.")
@@ -456,8 +514,26 @@ import MacSmartRescue
         default:
             phase = .paused(stopped && ending == .gone ? .stopped : ending)
             findDevice()
-            if !stopped { tell?("The copy didn’t finish", name) }
+            if !stopped { tell?(isImage ? "The image isn’t finished" : "The copy didn’t finish", name) }
         }
+    }
+
+    /// Only an image with every byte, all from one time, stands by itself. The notes beside another one say what is missing.
+    private func finishImage() async {
+        guard let source, let copy else { return }
+        let mixed = isMixed
+        let whole = await away { source.finishAsImage() }
+        if whole {
+            copies.forget(copy)
+            isOurCopy = false
+        } else if mixed { hasChanged(true) }
+        tryingAgain = false
+        guard !isClosed else { return }
+        candidate = nil
+        phase = .imaged(whole: whole)
+        findDevice()
+        tell?(whole ? "The image is ready" : "The image isn’t complete", copy.lastPathComponent)
+        await comeBack()
     }
 
     private func pause(_ why: Copier.Ending) {
@@ -483,7 +559,7 @@ import MacSmartRescue
         begin()
         wasAway = false
         Task {
-            guard let link = await connect(drive) else { return give(back: .choosing) }
+            guard let link = await connect(drive, directly: true) else { return give(back: .choosing) }
             do {
                 let dir = try temporary()
                 scratch = dir
@@ -510,6 +586,7 @@ import MacSmartRescue
         stopping = false
         phase = .gallery
         onLink?(true)
+        if folders?.isCut == true { folders?.again() }
         guard summary?.unfinished != false else { return }
         let all = searchesAll
         await endSearch()
@@ -522,6 +599,8 @@ import MacSmartRescue
         self.folder = folder
         let link = self.link
         begin()
+        folders = nil
+        showsFolders = false
         making = Task {
             await endSearch()
             let url = RescueCopies.newURL(in: folder, name: drive?.name ?? name, size: ReportText.size(size)), old = source.url
@@ -576,7 +655,20 @@ import MacSmartRescue
 
     // MARK: The device comes and goes
 
-    func devicesChanged() { findDevice(mayGoOn: true) }
+    func devicesChanged() {
+        // Somebody else mounted it. What macOS writes from now on would get mixed into the copy.
+        if phase == .copying, !stopping, let d = drive, let now = look().first(where: { $0.id == d.id && $0.disk == d.disk }), !now.isAtRest {
+            hasChanged(true)
+            stop()
+        }
+        findDevice(mayGoOn: true)
+    }
+
+    /// Whether reading can go on with it as it is, or after its volumes were unmounted.
+    private func isUsable(_ d: DriveInfo) -> Bool {
+        if d.isAtRest || isDirect && d.partitionFormat != nil { return true }
+        return !isDirect && d.canReturn && d.drivesInAdapter == 1 && (isImage || d.partitionFormat != nil)
+    }
 
     /// macOS is about to mount it, and may repair it first, even if it then refuses.
     func willBeMounted() { if phase != .choosing { hasChanged(true) } }
@@ -597,8 +689,8 @@ import MacSmartRescue
             }
         }
         // Two that are just alike: the one in the old place is the better guess.
-        let same = all.filter { $0.drive.mounts.isEmpty }
-        if all.contains(where: { !$0.drive.mounts.isEmpty && ($0.isCertain || $0.drive.id == drive?.id) }) { hasChanged(true) }
+        let same = all.filter { isUsable($0.drive) }
+        if all.contains(where: { !$0.drive.isAtRest && !(isDirect && $0.drive.partitionFormat != nil) && ($0.isCertain || $0.drive.id == drive?.id) }) { hasChanged(true) }
         candidate = same.first(where: \.isCertain) ?? same.first { $0.drive.id == drive?.id } ?? same.first
         guard phase == .paused(.gone) || isLost else { return }
         if all.isEmpty { wasAway = true }
@@ -618,6 +710,8 @@ import MacSmartRescue
         guard let source, !isClosed, stage == nil else { return }
         let rescue = Rescue(source, direct: isDirect)
         self.rescue = rescue
+        // The folders that are open stay open, also while it searches the rest.
+        let hadFolders = folders != nil
         let old = previews
         previews = (try? temporary()).map { RescuePreviews(rescue, folder: $0) }
         items = []
@@ -628,13 +722,21 @@ import MacSmartRescue
         stage = .looking
         searchFlag = Flag()
         generation += 1
-        let flag = searchFlag, all = byContent ?? !isDirect, isDirect = isDirect
-        searchesAll = all
+        let flag = searchFlag, isDirect = isDirect
+        searchesAll = byContent ?? !isDirect
         let latest = Latest<Rescue.Stage> { [weak self] in if self?.rescue === rescue, self?.stage != nil { self?.stage = $0 } }
         let inbox = Inbox { [weak self] in if self?.rescue === rescue { self?.add($0) } }
         Task {
             await old?.close()
             let awake = ProcessInfo.processInfo.beginActivity(options: isDirect ? [.userInitiated, .idleSystemSleepDisabled] : .userInitiated, reason: "Looking for files")
+            let linux = await away { rescue.linux }
+            guard !isClosed, self.rescue === rescue else { return }
+            if !hadFolders, !linux.isEmpty {
+                folders = LinuxFolders(linux)
+                if !tabWasChosen { showsFolders = true }
+            }
+            let all = byContent ?? (!isDirect && linux.isEmpty)
+            searchesAll = all
             let sum = await away { rescue.search(byContent: all, cancelled: { flag.isSet }, progress: { latest.put($0) }) { inbox.put($0) } }
             ProcessInfo.processInfo.endActivity(awake)
             guard !isClosed, self.rescue === rescue else { return }
@@ -643,7 +745,7 @@ import MacSmartRescue
             stopping = false
             summary = sum
             showSomething()
-            if !flag.isSet, !isLost { tell?(items.isEmpty ? "The search is over" : "Found \(RescueText.count(all: self.all))", name) }
+            if !flag.isSet, !isLost, linux.isEmpty || all { tell?(items.isEmpty ? "The search is over" : "Found \(RescueText.count(all: self.all))", name) }
         }
     }
 
@@ -657,7 +759,8 @@ import MacSmartRescue
         if !tabWasChosen, count(tab) == 0, let k = FileKind.allCases.first(where: { count($0) > 0 }) { tab = k }
     }
 
-    func choose(_ k: FileKind) { tabWasChosen = true; tab = k }
+    func choose(_ k: FileKind) { tabWasChosen = true; showsFolders = false; tab = k }
+    func chooseFolders() { tabWasChosen = true; showsFolders = folders != nil }
 
     private func endSearch() async {
         searchFlag.set()
@@ -681,9 +784,34 @@ import MacSmartRescue
         }
     }
 
+    // MARK: Linux folders
+
+    /// For Quick Look.
+    func open(_ e: LinuxVolume.Entry) {
+        guard let rescue, let folders, !isLost, let item = rescue.item(e, on: folders.volume, in: []) else { return }
+        open(item)
+    }
+
+    /// Everything that is selected, with all that is in the folders. nil if it was stopped, or there is none.
+    func collect(_ entries: [LinuxVolume.Entry]) async -> Rescue.Collected? {
+        guard let rescue, let folders, collecting == nil, saving == nil, stage == nil, !isClosed, !entries.isEmpty else { return nil }
+        collecting = 0
+        trouble = nil
+        flag = Flag()
+        let flag = flag, volume = folders.volume
+        let latest = Latest<Int> { [weak self] in if self?.collecting != nil { self?.collecting = $0 } }
+        let all = await away { rescue.collect(entries, on: volume, cancelled: { flag.isSet }) { latest.put($0) } }
+        collecting = nil
+        if !isClosed, !flag.isSet, all.items.isEmpty {
+            trouble = .init(title: "There is no file in that to save", text: RescueText.leftOut(all) ?? "Folders without any files aren’t saved.")
+            return nil
+        }
+        return isClosed || flag.isSet || all.isStopped || self.rescue !== rescue ? nil : all
+    }
+
     // MARK: Saving
 
-    func save(_ list: [RescueItem], to folder: URL) {
+    func save(_ list: [RescueItem], to folder: URL, leftOut: String = "") {
         guard let rescue, saving == nil, stage == nil, !list.isEmpty, !isClosed else { return }
         let total = list.reduce(0) { $0 + $1.size }
         saving = Saving(count: list.count, total: total, folder: folder)
@@ -699,14 +827,14 @@ import MacSmartRescue
             ProcessInfo.processInfo.endActivity(awake)
             guard !isClosed else { return }
             saving = nil
-            take(result, of: list, in: folder)
+            take(result, of: list, in: folder, leftOut: leftOut)
             if Date().timeIntervalSince(began) > 20, !flag.isSet {
                 tell?(result.ended == nil ? "Saved \(RescueText.files(result.saved.count))" : "Not everything was saved", name)
             }
         }
     }
 
-    private func take(_ result: Rescue.SaveResult, of list: [RescueItem], in folder: URL) {
+    private func take(_ result: Rescue.SaveResult, of list: [RescueItem], in folder: URL, leftOut: String) {
         // Straight from a device, this is the first time that anybody looked at them.
         var states: [Int: RescueItem.State] = [:]
         for s in result.saved {
@@ -719,7 +847,7 @@ import MacSmartRescue
         if let rescue { summary?.unread = rescue.unread }
         summary?.cutRecordings += result.cut
         let tried = Set(states.keys), failed = Set(result.failed.map(\.item))
-        saved = Saved(result: result, folder: folder, left: result.ended == nil ? [] : list.filter { !tried.contains($0.id) && !failed.contains($0.id) })
+        saved = Saved(result: result, folder: folder, left: result.ended == nil ? [] : list.filter { !tried.contains($0.id) && !failed.contains($0.id) }, leftOut: leftOut)
         arrange()
         if isDirect { findDevice(mayGoOn: true) }
     }
@@ -743,7 +871,7 @@ import MacSmartRescue
                 if phase == .copying, stopping, let l = link, ObjectIdentifier(l.source) == now { DispatchQueue.global().async { l.close() } }
             }
         default:
-            if saving != nil { flag.set(); saving?.stopping = true } else if stage != nil { searchFlag.set(); stopping = true }
+            if saving != nil { flag.set(); saving?.stopping = true } else if collecting != nil { flag.set() } else if stage != nil { searchFlag.set(); stopping = true }
         }
     }
 
@@ -755,6 +883,7 @@ import MacSmartRescue
         isClosed = true
         flag.set()
         searchFlag.set()
+        folders?.close()
         if isLinking { reader.stopLinking() }
         hangUp()
         await making?.value

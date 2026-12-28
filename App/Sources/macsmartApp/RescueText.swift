@@ -20,6 +20,16 @@ enum RescueText {
 
     static func files(_ n: Int) -> String { "\(n.formatted()) file\(n == 1 ? "" : "s")" }
 
+    /// What a saved Linux folder had that isn't on the Mac now.
+    static func leftOut(_ c: Rescue.Collected) -> String? {
+        var out: [String] = []
+        func some(_ n: Int, _ one: String, _ many: String) -> String { "\(n.formatted()) \(n == 1 ? one : many)" }
+        if !c.cut.isEmpty { out.append("Not all of \(some(c.cut.count, "folder", "folders")) could be read: \(c.cut.prefix(3).map { "“\($0)”" }.formatted(.list(type: .and)))\(c.cut.count > 3 ? " and others" : "").") }
+        if c.encrypted > 0 { out.append("\(some(c.encrypted, "encrypted file or folder was", "encrypted files and folders were")) left out.") }
+        if c.links > 0 { out.append(c.links == 1 ? "1 link was left out: it only points to another file." : "\(c.links.formatted()) links were left out: they only point to other files.") }
+        return out.isEmpty ? nil : out.joined(separator: " ")
+    }
+
     /// "957 photos, 2 videos and 276 other files"
     static func count(all items: [RescueItem]) -> String {
         func n(_ k: FileKind, _ one: String, _ many: String) -> String? {
@@ -63,6 +73,9 @@ enum RescueText {
         var canGoOn = false
         /// All that is missing from the copy is where the device dropped out, and it can be tried again.
         var canTryAgain = false
+        /// A Linux file system with changes that were only in its journal, or not even there in full.
+        var wasPulledOut = false
+        var lacksNewest = false
     }
 
     /// In the order of how much they matter.
@@ -94,16 +107,29 @@ enum RescueText {
         }
         let short = RescueReport(name: "", items: [], summary: sum).shortfall
         if let short { out.append(.init(title: "Recordings are missing", text: ReportText.sentence(short))) }
-        if !sum.searchedByContent, !sum.unfinished, !s.isLost {
+        if sum.linux > 0, s.wasPulledOut {
+            out.append(.init(title: "It wasn’t shut down properly", text: s.lacksNewest ? "Some of its last changes can’t be read, so the newest files may be missing or old. Nothing was changed on it."
+                : "macsmart read its last changes from its journal, and changed nothing on it.", isWarning: s.lacksNewest))
+        }
+        if sum.linux > 0, !sum.searchedByContent, !sum.unfinished, !s.isLost {
+            out.append(.init(title: "Its files are under Folders", text: "The other tabs only have what is on the rest of the \(s.noun). A search of all of it also finds photos, videos and documents that were deleted, but it can take long.", isWarning: false, action: .searchAll))
+        } else if !sum.searchedByContent, !sum.unfinished, !s.isLost {
             out.append(.init(title: s.isEmpty ? "No files so far" : "These are the files that its folders list",
                              text: "A search of all of it can find more. It reads almost the whole \(s.noun), which can take long.", isWarning: s.isEmpty, action: .searchAll))
         }
         if sum.lostStart {
             out.append(.init(title: "Its table of contents is gone", text: "macsmart found folders and files by other traces, so a few may be missing or damaged.", isWarning: false))
-        } else if let foreign = formats.first(where: { [.ntfs, .apfs, .hfs, .ext, .coreStorage].contains($0) }) {
+        } else if let foreign = formats.first(where: { !($0 == .ext && sum.linux > 0) && [.ntfs, .apfs, .hfs, .ext, .coreStorage].contains($0) }) {
             out.append(.init(title: "Its files have no names here", text: "macsmart doesn’t know the folders of \(foreign.rawValue), so it finds files by their contents.", isWarning: false))
         }
         return out
+    }
+
+    /// How an image turned out. Only one with every byte, all from one time, is called ready.
+    static func imaged(isWhole: Bool, isMixed: Bool, missing: UInt64, noun: String) -> (title: String, text: String) {
+        if isWhole { return ("The image is ready", "It holds every byte of the \(noun).") }
+        if isMixed { return ("Don’t rely on this image", "macOS mounted the \(noun) before the image was finished, and may have written to it. Its parts may not fit together, so make a new one.") }
+        return ("The image isn’t complete", "\(ReportText.size(missing)) of the \(noun) couldn’t be read, and is empty in the image. The file ending in “.macsmart” beside it says where. Files in those places are damaged in it.")
     }
 
     /// When it drops out in one area over and over. nil: it may be a single bad place.
@@ -121,6 +147,10 @@ enum RescueText {
     /// Instead of files.
     static func nothing(_ s: Situation) -> (title: String, text: String) {
         let sum = s.summary
+        if sum.linux > 0, !sum.searchedByContent { return ("Its files are under Folders", "There is nothing else on this \(s.noun) that macsmart lists here.") }
+        if sum.linux > 0, !sum.unfinished, sum.unread == 0, !s.isLost {
+            return ("Nothing more was found", "Its files are under Folders. macsmart also searched the free space for photos, videos, music, PDFs and Office files.")
+        }
         guard sum.searchedByContent, !sum.unfinished, sum.unread == 0, !s.isLost, sum.emptyRecordings.isEmpty else {
             return ("No files so far", "Not all of the \(s.noun) was searched, so don’t erase it because of this.")
         }

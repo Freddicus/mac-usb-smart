@@ -31,15 +31,13 @@ func cmdCheck(_ args: ArraySlice<String>) {
     let (device, disk) = findDisk(name, location: location)
     let info = ReadCheckReport.Device(kind: device.kind, name: device.name, disk: disk.bsdName, capacityBytes: disk.sizeBytes)
     guard disk.sizeBytes > 0 else { fail("macOS doesn't know how big \(disk.bsdName) is, so it can't be checked") }
-    let fd = open("/dev/r" + disk.bsdName, O_RDONLY)
-    guard fd >= 0 else {
+    guard let raw = OpenDisk(disk.bsdName) else {
         switch errno {
         case EPERM: denied()
         case EACCES: fail("needs root to read the whole disk: run with sudo")
         default: fail("could not open \(disk.bsdName): \(String(cString: strerror(errno)))")
         }
     }
-    defer { close(fd) }
     installSignalHandlers()
     var buffer: UnsafeMutableRawPointer? = nil
     guard posix_memalign(&buffer, 16384, 1 << 20) == 0, let buffer else { fail("out of memory") }
@@ -53,15 +51,11 @@ func cmdCheck(_ args: ArraySlice<String>) {
     var shown = ReadCheck.Progress(percent: 0, areas: 0)
 
     let result = ReadCheck.run(size: disk.sizeBytes, read: { offset, length in
-        var done = 0
-        while done < length {
-            let n = pread(fd, buffer + done, length - done, off_t(offset) + off_t(done))
-            if n > 0 { done += n; continue }
-            if n < 0 && errno == EINTR { continue }
-            // A disk that was pulled out fails like a bad one, or just ends.
-            return n == 0 || errno == ENXIO || errno == ENODEV || !diskExists(disk.bsdName) ? .gone : .unreadable
+        switch raw.read(offset, length, into: buffer) {
+        case .data: .data
+        case .unreadable: .unreadable
+        case .gone: .gone
         }
-        return .data
     }, clock: { ProcessInfo.processInfo.systemUptime }, cancelled: { cancellation.cancelled }, progress: { p in
         guard p.percent != shown.percent || p.areas != shown.areas else { return }
         if p.areas > shown.areas { status("\(live ? "\r" : "")  \(p.areas) unreadable area\(p.areas == 1 ? "" : "s") so far") }

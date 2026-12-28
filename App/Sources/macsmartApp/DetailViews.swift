@@ -66,7 +66,7 @@ struct ReportView: View {
             Headline(condition: .known(text.verdict), title: text.headline, text: text.explanation)
             if text.verdict == .failing { FinderButton(drive: drive) }
         }
-        if let drive { RescueSection(drive: drive) }
+        if let drive { RescueSection(drive: drive); LinuxSection(drive: drive) }
         DriveRow(caption: saved.adapter) {
             LabelText(title: text.model, subtitle: text.kind)
             if let life = text.lifeUsed {
@@ -95,6 +95,7 @@ struct ReportView: View {
         if let drive { SelfTestSection(drive: drive, saved: saved, verdict: damage == nil ? text.verdict : .failing) }
         // The self-tests do this better, where there are any.
         if let drive, text.verdict == .unknown || model.check(drive) != nil { CheckSection(drive: drive) }
+        if let drive { ImageSection(drive: drive) }
         if model.readingCount > 0 {
             Button("Show all \(model.readingCount) readings") { model.readings = saved }
                 .buttonStyle(LinkButton())
@@ -185,6 +186,7 @@ struct UnreadView: View {
         }
         if let trouble { TroubleNote(trouble: trouble) }
         RescueSection(drive: drive)
+        LinuxSection(drive: drive)
         DriveRow(caption: "\(drive.adapter), \(drive.usbID)") {
             LabelText(title: drive.size, subtitle: "Model appears after the first read")
             BlankSpace()
@@ -212,6 +214,7 @@ struct UnreadView: View {
             }
         }
         if trouble != nil || model.check(drive) != nil { CheckSection(drive: drive) }
+        ImageSection(drive: drive)
         if model.helper != .ready {
             Section(title: "The first time only") {
                 Paragraph("Talking to a drive directly needs your permission twice. macOS asks you to turn on macsmart’s helper in System Settings, and then whether it may use files on a removable volume.")

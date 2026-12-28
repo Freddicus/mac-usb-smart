@@ -51,7 +51,7 @@ struct RescueSection: View {
     }
 
     private var rescue: some View {
-        Button("Rescue Files…") { model.startRescue(drive) }.disabled(model.job != nil || model.movesVolumes || model.removingHelper)
+        Button(drive.partitionFormat == nil ? "Rescue Files…" : "Linux Files…") { model.startRescue(drive) }.disabled(model.job != nil || model.movesVolumes || model.removingHelper)
     }
 
     private func mount(_ page: UnmountedText) -> some View {
@@ -92,7 +92,7 @@ struct UnmountedText: Equatable {
                 + ["Mounting lets macOS write to it. If it may be failing, or holds the only copy of something, choose Rescue Files first."]
         } else {
             title = "macOS hasn’t opened this \(noun)"
-            text = drive.partitionFormat.map { "It has a \($0) partition, which macOS can’t read. Nothing has to be wrong with the \(noun). macsmart can look for photos, videos and other files on it by their content, and changes nothing." }
+            text = drive.partitionFormat.map { "It has a \($0) partition, which macOS can’t read. Nothing has to be wrong with the \(noun). macsmart can show the folders of the usual Linux file systems (ext2, ext3 and ext4), and changes nothing." }
                 ?? "If macOS can’t read it, its files may still be there. macsmart can look for them, and changes nothing on it."
             symbol = "questionmark.folder"
             notes = [neverErase]
@@ -130,6 +130,42 @@ private struct OpenRescueButtons: View {
     private func startOver(keepingOpen: Bool) { Task { await model.startOver(drive, keepingOpen: keepingOpen) } }
 }
 
+/// macOS shows something on it, but not its Linux partition.
+struct LinuxSection: View {
+    @EnvironmentObject private var model: AppModel
+    let drive: DriveInfo
+
+    var body: some View {
+        if model.offersLinux(drive) {
+            Section(title: "It has a Linux partition too") {
+                Paragraph("macOS can’t read that one. macsmart can show its folders if it’s ext2, ext3 or ext4, as on most Raspberry Pi cards, and save files from them. It changes nothing.")
+                if let open = model.openRescue(of: drive) { OpenRescueButtons(rescue: open, drive: drive).padding(.top, 6) } else {
+                    Button("Linux Files…") { model.startRescue(drive) }.controlSize(.large)
+                        .disabled(model.job != nil || model.movesVolumes || model.removingHelper).padding(.top, 6)
+                }
+            }
+        }
+    }
+}
+
+/// A copy of all of it, while it still works.
+struct ImageSection: View {
+    @EnvironmentObject private var model: AppModel
+    let drive: DriveInfo
+
+    var body: some View {
+        if model.canImage(drive) {
+            let noun = drive.kind.noun, open = model.openImage(of: drive)
+            Section(title: "Keep an image of it") {
+                Paragraph("One file with every byte of the \(noun), up to \(ReportText.size(drive.capacity)). Other programs can write it to a new \(noun). "
+                    + (drive.isAtRest ? "" : "\(drive.volumeList ?? "Its volumes") will be unmounted until it’s done."))
+                Button(open == nil ? "Create Image…" : "Show the Open Image") { model.startImage(drive) }.controlSize(.large)
+                    .disabled(open == nil && (model.job != nil || model.movesVolumes || model.removingHelper || model.reading != nil)).padding(.top, 6)
+            }
+        }
+    }
+}
+
 /// Why another device can't be read now.
 struct OtherReadingNote: View {
     @ObservedObject var rescue: RescueModel
@@ -148,7 +184,7 @@ struct RescueRow: View {
     let selected: Bool
 
     var body: some View {
-        Sidebar.Row(condition: rescue.isBusy || rescue.isSearching ? .busy : .unread, symbol: "photo.on.rectangle.angled", title: showsFile ? rescue.copy?.lastPathComponent ?? rescue.name : rescue.name, subtitle: subtitle, selected: selected)
+        Sidebar.Row(condition: rescue.isBusy || rescue.isSearching ? .busy : .unread, symbol: rescue.isImage ? "doc.zipper" : rescue.folders != nil ? "folder" : "photo.on.rectangle.angled", title: showsFile ? rescue.copy?.lastPathComponent ?? rescue.name : rescue.name, subtitle: subtitle, selected: selected)
     }
 
     private var subtitle: String {
@@ -157,8 +193,9 @@ struct RescueRow: View {
         case .connecting: "Connecting"
         case .copying: "Copying, \(rescue.progress.map(RescueView.percent) ?? 0)%"
         case .paused(.gone): "Waiting for the \(rescue.noun)"
-        case .paused: "Copy not finished"
-        case .gallery: rescue.saving != nil ? "Saving" : rescue.isLost ? "Waiting for the \(rescue.noun)" : rescue.isSearching ? "Looking for files" : RescueText.files(rescue.all.count)
+        case .paused: rescue.isImage ? "Image not finished" : "Copy not finished"
+        case .imaged(let whole): whole ? "Image ready" : "Image not complete"
+        case .gallery: rescue.saving != nil ? "Saving" : rescue.isLost ? "Waiting for the \(rescue.noun)" : rescue.isSearching ? "Looking for files" : rescue.folders != nil ? "Linux files" : RescueText.files(rescue.all.count)
         }
     }
 }
@@ -176,7 +213,8 @@ struct RescueView: View {
                 }
             } else {
                 switch rescue.phase {
-                case .choosing: Page { RescueChoice(rescue: rescue) }
+                case .choosing: Page { if rescue.isImage { ImageNotStarted(rescue: rescue) } else { RescueChoice(rescue: rescue) } }
+                case .imaged(let whole): Page { ImagedView(rescue: rescue, isWhole: whole) }
                 case .connecting: Page { connecting }
                 case .copying: Page { CopyingView(rescue: rescue) }
                 case .paused(let why): Page { PausedView(rescue: rescue, why: why) }
@@ -186,14 +224,14 @@ struct RescueView: View {
         }
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
-                Button { close() } label: { Label("Close Rescue", systemImage: "xmark.circle").labelStyle(.titleAndIcon) }
-                    .help(rescue.isBusy ? "Stop first" : "Close this list of files")
+                Button { close() } label: { Label(rescue.isImage ? "Close" : "Close Rescue", systemImage: "xmark.circle").labelStyle(.titleAndIcon) }
+                    .help(rescue.isBusy ? "Stop first" : rescue.isImage ? "Close this page" : "Close this list of files")
                     .disabled(rescue.isBusy)
             }
         }
-        .confirmationDialog("Keep the copy of this \(rescue.noun)?", isPresented: $asksAboutCopy) {
-            Button("Keep Copy") { Task { await model.closeRescue(rescue) } }
-            Button("Move Copy to Trash", role: .destructive) { Task { await model.closeRescue(rescue, discardingCopy: true) } }
+        .confirmationDialog(rescue.isImage ? "Keep the unfinished image?" : "Keep the copy of this \(rescue.noun)?", isPresented: $asksAboutCopy) {
+            Button(rescue.isImage ? "Keep It" : "Keep Copy") { Task { await model.closeRescue(rescue) } }
+            Button(rescue.isImage ? "Move It to Trash" : "Move Copy to Trash", role: .destructive) { Task { await model.closeRescue(rescue, discardingCopy: true) } }
         } message: { Text(aboutCopy) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             // Back from System Settings.
@@ -225,7 +263,7 @@ struct RescueChoice: View {
     @ObservedObject var rescue: RescueModel
 
     var body: some View {
-        let size = ReportText.size(rescue.size), free = rescue.free, fits = RescueCopies.fits(rescue.size, free: free)
+        let size = ReportText.size(rescue.size), free = rescue.free, fits = RescueCopies.fits(rescue.size, free: free), isLinux = rescue.drive?.partitionFormat != nil
         Headline(condition: .unread, symbol: "photo.on.rectangle.angled", title: "How should macsmart read it?", text: "This \(rescue.noun) holds \(size). Nothing on it is changed either way.")
         if let trouble = rescue.trouble { TroubleNote(trouble: trouble) }
         if let drive = rescue.drive {
@@ -244,8 +282,9 @@ struct RescueChoice: View {
             }
         }
         VStack(alignment: .leading, spacing: 18) {
-            Choice(title: "Copy it to this Mac first", note: fits ? "Recommended" : nil, isOn: rescue.wantsCopy) { rescue.wantsCopy = true } content: {
+            Choice(title: "Copy it to this Mac first", note: fits && !isLinux ? "Recommended" : nil, isOn: rescue.wantsCopy) { rescue.wantsCopy = true } content: {
                 Text("Reads every place once, which is easiest on a failing \(rescue.noun). The copy takes up to \(size).")
+                if let d = rescue.drive, !d.isAtRest { Text("\(d.volumeList ?? "What macOS mounted") will be unmounted until the copy is done.") }
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text("\(rescue.folder == rescue.copies.usualFolder ? "In macsmart’s own folder" : "In " + (rescue.folder.path as NSString).abbreviatingWithTildeInPath), \(free.map { ReportText.size($0) + " free" } ?? "free space unknown")")
                         .foregroundStyle(fits ? Theme.secondary : Theme.watch)
@@ -253,8 +292,8 @@ struct RescueChoice: View {
                 }
                 if !fits { Text("That may not be enough room. Empty parts of the \(rescue.noun) take none, so it can still work.").foregroundStyle(Theme.secondary) }
             }
-            Choice(title: "Read it directly", note: fits ? nil : "Recommended", isOn: !rescue.wantsCopy) { rescue.wantsCopy = false } content: {
-                Text("Shows files sooner, and needs room only for those you save. If the \(rescue.noun) is failing, it may stop working before you’re done.")
+            Choice(title: "Read it directly", note: fits && !isLinux ? nil : "Recommended", isOn: !rescue.wantsCopy) { rescue.wantsCopy = false } content: {
+                Text(isLinux ? "Opens its folders at once, and needs room only for the files you save. If the \(rescue.noun) is failing, copy it instead." : "Shows files sooner, and needs room only for those you save. If the \(rescue.noun) is failing, it may stop working before you’re done.")
             }
         }
         .frame(maxWidth: 620, alignment: .leading)
@@ -309,15 +348,15 @@ struct CopyingView: View {
 
     var body: some View {
         let p = rescue.progress
-        Headline(condition: .busy, title: rescue.stopping ? "Stopping" : p?.retrying == true ? "Trying the difficult places again" : "Copying the \(rescue.noun)",
-                 text: "macsmart only reads it. When the copy is done, the search for files starts by itself.")
+        Headline(condition: .busy, title: rescue.stopping ? "Stopping" : p?.retrying == true ? "Trying the difficult places again" : rescue.isImage ? "Creating the image" : "Copying the \(rescue.noun)",
+                 text: "macsmart only reads the \(rescue.noun). " + (rescue.takenOffline.map { "\($0.volumeList ?? "Its volume") is unmounted meanwhile, and comes back at the end. " } ?? "") + (rescue.isImage ? "" : "When the copy is done, the search for files starts by itself."))
         VStack(alignment: .leading, spacing: 22) {
             VStack(alignment: .leading, spacing: 7) {
                 Text("**\(p.map(RescueView.percent) ?? 0)%** copied, \(ReportText.size(p?.done ?? 0)) of \(ReportText.size(rescue.size))")
                 CellGauge(percent: p.map(RescueView.percent) ?? 0, meaning: "Copied so far")
             }
             TimelineView(.periodic(from: rescue.started, by: 1)) { context in FactGrid(facts: facts(at: context.date), columns: 3) }
-            Button("Stop Copying") { rescue.stop() }.controlSize(.large).disabled(rescue.stopping)
+            Button(rescue.isImage ? "Stop" : "Stop Copying") { rescue.stop() }.controlSize(.large).disabled(rescue.stopping)
         }
         .frame(maxWidth: 620, alignment: .leading)
         Section(title: "You can leave this running") {
@@ -340,7 +379,7 @@ struct PausedView: View {
     let why: Copier.Ending
 
     var body: some View {
-        let map = rescue.map, area = why == .gone ? RescueText.keepsDroppingOut(map, noun: rescue.noun, tryingAgain: rescue.tryingAgain) : nil, done = map.map { $0.size == 0 ? 0 : min(99, Int($0.done.total * 100 / $0.size)) } ?? 0
+        let map = rescue.map, area = why == .gone && !rescue.isImage ? RescueText.keepsDroppingOut(map, noun: rescue.noun, tryingAgain: rescue.tryingAgain) : nil, done = map.map { $0.size == 0 ? 0 : min(99, Int($0.done.total * 100 / $0.size)) } ?? 0
         Headline(condition: .unread, symbol: why == .stopped ? "pause.circle" : "exclamationmark.triangle.fill", title: area?.title ?? title, text: area?.text ?? text)
         if let trouble = rescue.trouble { TroubleNote(trouble: trouble) }
         if rescue.mayHaveChanged {
@@ -371,7 +410,9 @@ struct PausedView: View {
         } else if let c = rescue.candidate, area == nil {
             Button("Go On Copying") { rescue.goOn(with: c.drive) }.buttonStyle(ActionButton())
         }
-        if area == nil {
+        if rescue.isImage {
+            Paragraph("Until it’s finished, the image can’t stand in for the \(rescue.noun)." + (rescue.takenOffline.map { " \($0.volumeList ?? "Its volume") is mounted again when you close this page." } ?? ""))
+        } else if area == nil {
             Section(title: "Don’t want to wait?") {
                 Paragraph("macsmart can look for files in the part that was copied. You can go on copying afterwards.")
                 Button("Work With What We Have") { rescue.showFiles() }.controlSize(.large).padding(.top, 4)
@@ -382,10 +423,10 @@ struct PausedView: View {
     private var title: String {
         switch why {
         case .gone: "The \(rescue.noun) stopped responding"
-        case .noSpace: "The disk with the copy is full"
+        case .noSpace: rescue.isImage ? "The disk with the image is full" : "The disk with the copy is full"
         case .tooLarge: "That disk can’t hold such a big file"
-        case .writeFailed: "The copy can’t be written"
-        case .stopped, .finished: "The copy isn’t finished"
+        case .writeFailed: rescue.isImage ? "The image can’t be written" : "The copy can’t be written"
+        case .stopped, .finished: rescue.isImage ? "The image isn’t finished" : "The copy isn’t finished"
         }
     }
 
@@ -395,9 +436,45 @@ struct PausedView: View {
         case .gone where rescue.mayHaveChanged: "What was copied is kept."
         case .gone: "Unplug it, wait ten seconds and plug it back in. macsmart goes on where it stopped."
         case .noSpace: "What was copied is kept. Make some room, then go on."
-        case .tooLarge: "Disks formatted as FAT32 stop at 4 GB. Close this rescue and start again with a copy in another place."
+        case .tooLarge: "Disks formatted as FAT32 stop at 4 GB. Close this and start again in another place."
         case .writeFailed: "What was copied is kept. Look whether the disk with the copy is still connected."
         case .stopped, .finished: "What was copied is kept, and macsmart can go on where it stopped."
+        }
+    }
+}
+
+/// The volumes couldn't be unmounted, or the helper isn't there yet.
+struct ImageNotStarted: View {
+    @EnvironmentObject private var model: AppModel
+    @ObservedObject var rescue: RescueModel
+
+    var body: some View {
+        Headline(condition: .unread, symbol: "externaldrive", title: "The image wasn’t started", text: "Nothing on the \(rescue.noun) was changed.")
+        if let trouble = rescue.trouble { TroubleNote(trouble: trouble) }
+        Button("Try Again") { rescue.start() }.buttonStyle(ActionButton()).disabled(model.isBusy)
+    }
+}
+
+struct ImagedView: View {
+    @ObservedObject var rescue: RescueModel
+    let isWhole: Bool
+
+    var body: some View {
+        let text = RescueText.imaged(isWhole: isWhole, isMixed: rescue.isMixed, missing: rescue.map.map { $0.size - min($0.size, $0.done.total) } ?? 0, noun: rescue.noun)
+        Headline(condition: isWhole ? .readable : .known(.watch), title: text.title, text: text.text)
+        if let trouble = rescue.trouble { TroubleNote(trouble: trouble) }
+        HStack(spacing: 12) {
+            if let copy = rescue.copy { Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([copy]) }.buttonStyle(ActionButton()) }
+            if !isWhole, !rescue.isMixed, rescue.map?.canTryAgain == true, rescue.candidate != nil { Button("Try Those Places Again") { rescue.resume(tryingAgain: true) }.controlSize(.large) }
+        }
+        if let copy = rescue.copy {
+            FactGrid(facts: [.init(label: "File", value: copy.lastPathComponent), .init(label: "Holds", value: ReportText.size(rescue.size)),
+                             .init(label: "Takes up", value: RescueCopies.used(copy).map(ReportText.size) ?? "Unknown")], columns: 3).frame(maxWidth: 720)
+        }
+        if isWhole {
+            Section(title: "To use it later") {
+                Paragraph("Raspberry Pi Imager, balenaEtcher and other programs can write it to a \(rescue.noun) of at least the same size, which erases what is on that one. To get single files out, drop the image on macsmart’s window.")
+            }
         }
     }
 }

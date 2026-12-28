@@ -10,11 +10,13 @@
 //
 //   sudo macsmart rescue diskN [--copy FILE] [--to DIR]
 //
+//   sudo macsmart image diskN FILE
+//
 //   macsmart show <dump folder>
 //
 // Read-only: only TEST UNIT READY, INQUIRY, REQUEST SENSE, IDENTIFY DEVICE, SMART READ
 // DATA/THRESHOLDS/LOG/RETURN STATUS and READ LOG EXT are ever sent. `selftest` can also
-// start a short or extended self-test, and stop it. `check` and `rescue` send no commands of their own:
+// start a short or extended self-test, and stop it. `check`, `rescue` and `image` send no commands of their own:
 // they read the disk through macOS.
 
 import Foundation
@@ -159,6 +161,12 @@ usage:
       --low-resolution      include the small copies that security cameras keep of each recording
       --json                machine-readable result on stdout
 
+  sudo macsmart image diskN FILE
+      Make an image: one file with every byte of a card or drive, which other programs can write to a new one.
+      Volumes that macOS could write to are unmounted first (never forced), and mounted again afterwards.
+      If a part can't be read, it says so, and leaves a file beside the image that says where.
+      --try-again           also try the places where the device dropped out before
+
   sudo macsmart selftest [<USB serial> | diskN | --location 0xLOCATION] [--extended] [options]
       Have the drive test itself, then report as `read` does. The short test takes a minute or
       two; the extended test reads the whole drive, which takes hours on a large hard drive.
@@ -173,6 +181,7 @@ exit codes: 0 healthy, 3 watch, 4 failing, 5 unknown, 1 error, 2 usage, 77 macOS
       After `check`: 0 all of it could be read, 4 some of it couldn't, 5 not finished.
       After `rescue`: 0 all that was found is fine, 4 something is damaged or unreadable, 5 not finished,
       1 a file could not be written.
+      After `image`: 0 every byte is in it, 4 some of it couldn't be read, 5 not finished.
 """
 
 // MARK: list
@@ -704,6 +713,7 @@ case "read": cmdRead(parseReadOptions(args.dropFirst(2)))
 case "check": cmdCheck(args.dropFirst(2))
 case "serve": cmdServe(args.dropFirst(2))
 case "rescue": cmdRescue(args.dropFirst(2))
+case "image": cmdImage(args.dropFirst(2))
 case "selftest": cmdSelfTest(parseReadOptions(args.dropFirst(2), selfTest: true))
 case "show": cmdShow(args.dropFirst(2))
 case "-h", "--help", "help", nil: print(usage)

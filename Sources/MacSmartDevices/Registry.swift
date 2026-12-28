@@ -341,6 +341,15 @@ public func diskExists(_ bsdName: String) -> Bool {
     return true
 }
 
+/// macOS's own number for a disk that is connected now. Unlike `disk4`, it is never given to another one.
+public func diskID(_ bsdName: String) -> UInt64? {
+    let e = IOServiceGetMatchingService(kIOMainPortDefault, IOBSDNameMatching(kIOMainPortDefault, 0, bsdName))
+    guard e != 0 else { return nil }
+    defer { IOObjectRelease(e) }
+    var id: UInt64 = 0
+    return IORegistryEntryGetRegistryEntryID(e, &id) == KERN_SUCCESS ? id : nil
+}
+
 public enum DeviceMatch {
     case none
     case ambiguous(Int)

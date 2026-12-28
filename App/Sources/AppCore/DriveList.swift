@@ -10,7 +10,10 @@ public struct MountedVolume: Equatable, Sendable {
     public let uuid: String?
     /// macOS could mount it again by itself. Not what other software mounted.
     public let canReturn: Bool
-    public init(name: String, path: String, uuid: String? = nil, canReturn: Bool = true) {
+    /// Then not even macOS changes it.
+    public let isReadOnly: Bool
+    public init(name: String, path: String, uuid: String? = nil, canReturn: Bool = true, isReadOnly: Bool = false) {
+        self.isReadOnly = isReadOnly
         self.name = name
         self.path = path
         self.uuid = uuid
@@ -47,6 +50,8 @@ public struct DriveInfo: Equatable, Sendable, Identifiable {
     /// "Linux", if the partition table says so.
     public let partitionFormat: String?
     public var volumes: [String] { mounts.map(\.name) }
+    /// Nothing on it is mounted in a way that lets macOS write to it. Only then do all parts of a copy fit together.
+    public var isAtRest: Bool { mounts.allSatisfy(\.isReadOnly) }
     public let inRAIDSet: Bool
     /// How many other connected drives are in the same set.
     public let partners: Int

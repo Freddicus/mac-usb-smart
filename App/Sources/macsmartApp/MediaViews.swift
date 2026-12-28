@@ -22,6 +22,7 @@ struct MediaView: View {
             if let trouble = model.troubles[drive.id] { TroubleNote(trouble: trouble) }
             RescueSection(drive: drive)
         }
+        LinuxSection(drive: drive)
         MediaRow(drive: drive) { FactGrid(facts: drive.facts()) }
         // First the files: a check reads all of it, and a failing one may not stand that twice.
         let waits = model.canRescue(drive)
@@ -29,6 +30,7 @@ struct MediaView: View {
         Section(title: "Keep a copy") {
             Paragraph("\(plural) often fail all at once, without any sign beforehand. Don’t let one hold the only copy of something that matters.")
         }
+        ImageSection(drive: drive)
         // Not with unreadable areas: it goes offline for this, and the files on it need copying first.
         if drive.kind == .flashDrive && check?.report.outcome != .errors && !waits {
             Section(title: "A small SSD in disguise?") {

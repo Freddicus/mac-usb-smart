@@ -15,7 +15,7 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
     private let asking = NSLock()
     private var state: CopyMap
     private var fd: Int32
-    private let hasMap: Bool
+    private var hasMap: Bool
     private var live: ByteSource?
     /// How much to keep of what is read directly.
     public let limit: UInt64
@@ -111,6 +111,21 @@ public final class DeviceCopy: ByteSource, @unchecked Sendable {
             fd = -1
             live = nil
         }
+    }
+
+    public func markMixed() { lock.withLock { state.isMixed = true }; _ = saveMap() }
+    public func markComesBack() { lock.withLock { state.comesBack = true }; _ = saveMap() }
+
+    /// Every byte is in it, all from one time, so it is as good as the device, for any program.
+    public var isWhole: Bool { lock.withLock { state.done.contains(0..<state.size) && !state.isMixed } }
+
+    /// Ends a whole copy as a plain image: the notes beside it have nothing more to say. false, and the notes stay,
+    /// if something is missing.
+    public func finishAsImage() -> Bool {
+        guard isWhole else { return false }
+        close()
+        lock.withLock { hasMap = false }
+        return unlink(DeviceCopy.mapURL(for: url).path) == 0 || errno == ENOENT
     }
 
     /// Another connection to the same device, after it was plugged in again; or none.

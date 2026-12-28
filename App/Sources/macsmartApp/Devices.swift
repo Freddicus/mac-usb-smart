@@ -42,7 +42,7 @@ import MacSmartDevices
             let url = URL(fileURLWithPath: USBDevices.string(&m.f_mntonname))
             let known = try? url.resourceValues(forKeys: [.volumeNameKey, .volumeUUIDStringKey])
             mounted[String(device.dropFirst(5))] = MountedVolume(name: known?.volumeName ?? url.lastPathComponent, path: url.path,
-                                                                 uuid: known?.volumeUUIDString, canReturn: isMountable(String(device.dropFirst(5))))
+                                                                 uuid: known?.volumeUUIDString, canReturn: isMountable(String(device.dropFirst(5))), isReadOnly: m.f_flags & UInt32(MNT_RDONLY) != 0)
         }
         var waiting: [String: WaitingVolume] = [:]
         for d in adapters.flatMap(\.disks) where mounted[d.bsdName] == nil && !d.isRAIDSlice { waiting[d.bsdName] = volume(d.bsdName) }

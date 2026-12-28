@@ -152,7 +152,7 @@ extension Rescue {
     }
 
     /// One part of a path: no slashes, no "..", nothing invisible, and not too long.
-    static func clean(_ part: String) -> String {
+    public static func clean(_ part: String) -> String {
         var s = String(String.UnicodeScalarView(part.unicodeScalars.map { u in
             u == "/" || u == ":" || u == "\\" || CharacterSet.controlCharacters.contains(u) || CharacterSet.illegalCharacters.contains(u) ? "_" : u
         }))

@@ -125,6 +125,10 @@ public struct CopyMap: Codable, Equatable, Sendable {
     var interrupted = SpanSet()
     /// Given up.
     public var unreadable = SpanSet()
+    /// macOS could write to the device between two parts of this copy, so they may not fit together.
+    public internal(set) var isMixed = false
+    /// Volumes were unmounted for it, and are mounted again whenever the copying ends.
+    public internal(set) var comesBack = false
 
     public init(device: Device, size: UInt64) { self.device = device; self.size = size }
 
@@ -138,7 +142,9 @@ public struct CopyMap: Codable, Equatable, Sendable {
         failed = try c.decode(SpanSet.self, forKey: .failed)
         vanished = try c.decode(SpanSet.self, forKey: .vanished)
         unreadable = try c.decode(SpanSet.self, forKey: .unreadable)
-        // Copies from before these two have none.
+        // Copies from before these have none.
+        isMixed = try c.decodeIfPresent(Bool.self, forKey: .isMixed) ?? false
+        comesBack = try c.decodeIfPresent(Bool.self, forKey: .comesBack) ?? false
         retried = try c.decodeIfPresent(SpanSet.self, forKey: .retried) ?? SpanSet()
         interrupted = try c.decodeIfPresent(SpanSet.self, forKey: .interrupted) ?? SpanSet()
     }

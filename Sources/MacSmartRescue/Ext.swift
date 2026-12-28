@@ -22,6 +22,8 @@ public final class LinuxVolume: @unchecked Sendable {
         public var isDamaged = false
         var inode: UInt32
         public var isHidden: Bool { name.hasPrefix(".") }
+        /// Going by its name.
+        public var fileKind: FileKind { FileType.kind(ofName: name) }
     }
     public struct Listing: Equatable, Sendable {
         public var entries: [Entry] = []

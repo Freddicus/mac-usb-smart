@@ -66,7 +66,8 @@ struct DriveCommands: View {
         Button("Run Extended Test…") { model.confirmingExtendedTest = true }.disabled(drive?.kind != .drive)
         Button("Mount") { model.selectedDrive.map(model.startMount) }.disabled(!model.canMount(model.selectedDrive))
         Button("Unmount") { if let d = model.selectedDrive { Task { await model.unmount(d) } } }.disabled(!model.canUnmount(model.selectedDrive))
-        Button("Rescue Files…") { drive.map(model.startRescue) }.disabled(!model.canRescue(drive))
+        Button(drive?.partitionFormat == nil ? "Rescue Files…" : "Linux Files…") { drive.map(model.startRescue) }.disabled(!model.canRescue(drive) && !model.offersLinux(drive))
+        Button("Create Image…") { drive.map(model.startImage) }.disabled(!model.canImage(drive))
         Divider()
         let rescue = model.selectedRescue
         Button("Stop") { if let rescue { rescue.stop() } else { model.stop() } }
@@ -142,7 +143,7 @@ struct MainWindow: View {
     }
 
     private var subtitle: String {
-        if model.selectedRescue != nil { return "Rescue" }
+        if let r = model.selectedRescue { return r.isImage ? "Image" : "Rescue" }
         return model.selectedReport.map { "Read \($0.date.formatted(.relative(presentation: .named)))" } ?? ""
     }
 

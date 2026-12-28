@@ -549,6 +549,78 @@ import SwiftUI
         return Date().timeIntervalSince(since) >= mountTime
     }
 
+    /// macOS shows some of it, but not its Linux partition.
+    func offersLinux(_ drive: DriveInfo?) -> Bool {
+        guard let drive, drive.partitionFormat != nil, !drive.mounts.isEmpty else { return false }
+        return isWithinReach(drive)
+    }
+    private func isWithinReach(_ drive: DriveInfo) -> Bool {
+        !drive.inRAIDSet && drive.capacity > 0 && !drive.disk.isEmpty && job?.away.contains(drive.id) != true && returning?.drives.contains(drive.id) != true
+    }
+
+    /// Only of one drive by itself, whose volumes can come back afterwards.
+    func canImage(_ drive: DriveInfo?) -> Bool {
+        guard let drive, isWithinReach(drive), drive.drivesInAdapter == 1, !drive.mounts.contains(where: { $0.path == "/" }) else { return false }
+        return drive.isAtRest || drive.canReturn
+    }
+    private var mayBegin: Bool { job == nil && !movesVolumes && !removingHelper && !isQuitting }
+
+    /// The Create Image button. One that isn't finished comes first.
+    func startImage(_ drive: DriveInfo) {
+        if let open = openImage(of: drive) { return selection = .rescue(open.id) }
+        guard canImage(drive), mayBegin, let url = chooseImage(drive) else { return }
+        createImage(drive, at: url)
+    }
+    func openImage(of drive: DriveInfo) -> RescueModel? {
+        rescues.last { r in
+            if case .imaged = r.phase { return false }
+            return r.isImage && r.phase != .choosing && r.belongs(to: drive)
+        }
+    }
+    func createImage(_ drive: DriveInfo, at url: URL) {
+        guard canImage(drive), mayBegin else { return }
+        let new = RescueModel(drive, purpose: .image(url), reader: reader, copies: copies) { [weak self] in self?.devices.groups().flatMap(\.drives) ?? [] }
+        show(new)
+        new.start()
+    }
+
+    private func chooseImage(_ drive: DriveInfo) -> URL? {
+        let panel = NSSavePanel(), size = ReportText.size(drive.capacity)
+        panel.nameFieldStringValue = RescueCopies.newURL(in: URL(fileURLWithPath: "/"), name: drive.name, size: size).lastPathComponent
+        panel.canCreateDirectories = true
+        panel.isExtensionHidden = false
+        panel.message = "An image of this \(drive.kind.noun) needs up to \(size)." + (drive.isAtRest ? "" : " \(drive.volumeList ?? "Its volumes") will be unmounted while it’s made, and mounted again afterwards.")
+        panel.prompt = "Create Image"
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        func no(_ title: String, _ text: String) -> URL? {
+            let alert = NSAlert()
+            alert.messageText = title
+            alert.informativeText = text
+            alert.runModal()
+            return nil
+        }
+        // Writing to it would destroy what the image is of.
+        let path = url.deletingLastPathComponent().resolvingSymlinksInPath().path
+        if drive.mounts.contains(where: { path == $0.path || path.hasPrefix($0.path + "/") }) {
+            return no("The image can’t be on the \(drive.kind.noun) itself", "Choose a place on this Mac or on another disk.")
+        }
+        if openRescue(from: url) != nil { return no("That file is open here", "Close its rescue first, or choose another name.") }
+        // macOS has asked whether to replace it.
+        for old in [url, DeviceCopy.mapURL(for: url)] where FileManager.default.fileExists(atPath: old.path) {
+            do { try FileManager.default.trashItem(at: old, resultingItemURL: nil) } catch { return no("The old file couldn’t be moved to the Trash", error.localizedDescription) }
+        }
+        copies.forget(url)
+        if let free = RescueCopies.free(at: url.deletingLastPathComponent()), free < drive.capacity {
+            let alert = NSAlert()
+            alert.messageText = "There may not be enough room"
+            alert.informativeText = "The image needs up to \(size), and \(ReportText.size(free)) are free. Empty parts of the \(drive.kind.noun) take none, so it can still work. macsmart stops when the disk is full."
+            alert.addButton(withTitle: "Create Image Anyway")
+            alert.addButton(withTitle: "Cancel")
+            guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        }
+        return url
+    }
+
     /// Where copies go, unless the user chooses another place.
     var copiesFolder: URL?
     var copies: RescueCopies {
@@ -559,7 +631,7 @@ import SwiftUI
 
     /// The rescue of this very device, if it is open, and of several the one that began last. An image's rescue, or another card's, is none of its business.
     func openRescue(of drive: DriveInfo) -> RescueModel? {
-        let its = rescues.filter { $0.phase != .choosing && $0.belongs(to: drive) }
+        let its = rescues.filter { !$0.isImage && $0.phase != .choosing && $0.belongs(to: drive) }
         return its.first { $0.id == reading } ?? its.max { $0.begun < $1.begun }
     }
 
@@ -569,14 +641,14 @@ import SwiftUI
     }
 
     private func offerRescue(_ drive: DriveInfo) {
-        guard canRescue(drive), job == nil, !movesVolumes, !removingHelper, !isQuitting else { return }
+        guard canRescue(drive) || offersLinux(drive), mayBegin else { return }
         show(RescueModel(drive, reader: reader, copies: copies) { [weak self] in self?.devices.groups().flatMap(\.drives) ?? [] })
     }
 
     /// A new rescue of a device that has one open. The copy of the old one stays on the Mac either way: a second
     /// try can turn out worse than the first. Read directly, the old one can't stay open, because it holds the device.
     func startOver(_ drive: DriveInfo, keepingOpen: Bool) async {
-        guard canRescue(drive), job == nil, !movesVolumes, !removingHelper, let old = openRescue(of: drive), !old.isBusy else { return }
+        guard canRescue(drive) || offersLinux(drive), job == nil, !movesVolumes, !removingHelper, let old = openRescue(of: drive), !old.isBusy else { return }
         // The new one comes first, or a third one that waits for the device could take it in between.
         offerRescue(drive)
         if !keepingOpen || old.isDirect { await closeRescue(old) }
@@ -653,6 +725,8 @@ import SwiftUI
             guard let self, let new, let drive = new.drive else { return false }
             return self.rescues.contains { $0 !== new && !$0.isClosed && ($0.phase == .choosing || $0.begun > new.begun) && $0.belongs(to: drive) }
         }
+        new.takeOffline = { [weak self] in await self?.takeOffline($0) }
+        new.putBack = { [weak self] in await self?.putBack($0) }
         new.isOpen = { [weak self] in self?.openRescue(from: $0) != nil }
         new.tell = { [weak self, id = new.id] title, body in
             guard let self, self.preferences.announces else { return }
@@ -673,6 +747,7 @@ import SwiftUI
     /// Stops whatever it is doing. The copy stays, unless the user has no use for it any more.
     func closeRescue(_ old: RescueModel, discardingCopy: Bool = false) async {
         await old.close()
+        await old.comeBack()
         guard rescues.contains(where: { $0 === old }) else { return }
         var problem: Error?
         if discardingCopy { do { try old.discardCopy() } catch { problem = error } }
@@ -725,6 +800,11 @@ import SwiftUI
         func current() -> DriveInfo? { still(old) }
         refresh()
         guard let drive = current(), canMount(drive) else { return }
+        await bringUp(drive)
+    }
+
+    private func bringUp(_ drive: DriveInfo) async {
+        func current() -> DriveInfo? { still(drive) }
         let id = UUID()
         mountID = id
         mounting = drive.id
@@ -750,6 +830,27 @@ import SwiftUI
         let trouble = Trouble(title: no.title, text: no.text)
         troubles[now.id] = trouble
         missing[now.id] = (Set(failed.map(\.volume.disk)), trouble)
+    }
+
+    /// Before a copy: whatever macOS could write to is unmounted, as with the Unmount button.
+    private func takeOffline(_ old: DriveInfo) async -> Trouble? {
+        refresh()
+        guard let drive = still(old) else { return Trouble(title: "That didn’t work", text: "Something changed while macsmart was connecting. Try it again.") }
+        guard !drive.isAtRest else { return nil }
+        await unmount(drive)
+        guard let now = still(old), !now.isAtRest else { return nil }
+        // It's about the copy, so the copy's page says it.
+        let why = troubles[now.id]
+        troubles[now.id] = nil
+        stuck[now.id] = nil
+        return why ?? Trouble(title: "macOS didn’t unmount the \(now.kind.noun)", text: "It could change while it’s being copied, so nothing was copied. Unmount it, and try again.")
+    }
+
+    /// Also when the app quits: nobody should have to wonder where a volume went.
+    private func putBack(_ old: DriveInfo) async {
+        refresh()
+        guard let drive = still(old), drive.mounts.isEmpty, !drive.waiting.isEmpty, !movesVolumes, !isBeingRead(drive) else { return }
+        await bringUp(drive)
     }
 
     /// The device, if it is still there. Its disk number can be another one's by now.

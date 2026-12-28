@@ -41,6 +41,12 @@ struct RescueCopies {
         preferences.copies.append(url)
     }
 
+    /// It isn't a copy that a rescue goes on with any more, but the user's own file.
+    func forget(_ url: URL) {
+        preferences.copies.removeAll { $0.path == url.path }
+        set(mayHaveChanged: false, url)
+    }
+
     /// macOS mounted the device since it was last read into this copy, or tried to. Kept until the copy goes on.
     func mayHaveChanged(_ copy: URL) -> Bool { preferences.changedCopies.contains { $0.path == copy.path } }
     func set(mayHaveChanged: Bool, _ copy: URL) {
@@ -67,6 +73,11 @@ struct RescueCopies {
             if !FileManager.default.fileExists(atPath: url.path), !FileManager.default.fileExists(atPath: DeviceCopy.mapURL(for: url).path) { return url }
         }
         fatalError("unreachable")
+    }
+
+    /// What a file takes up. Empty parts take no room.
+    static func used(_ file: URL) -> UInt64? {
+        (try? URL(fileURLWithPath: file.path).resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?.totalFileAllocatedSize.map { UInt64(max(0, $0)) }
     }
 
     /// Of the disk that a folder is on, or will be on. nil if macOS doesn't say.
