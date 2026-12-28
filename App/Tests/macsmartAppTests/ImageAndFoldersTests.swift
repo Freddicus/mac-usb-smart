@@ -11,24 +11,25 @@ import Testing
 private final class Bytes: ByteSource, @unchecked Sendable {
     private let lock = NSLock()
     private let bytes: [UInt8]
-    private var bad: Range<UInt64>?, slow = false, count = 0
+    private var bad: Range<UInt64>?, gone: Range<UInt64>?, slow = false, count = 0
     init(_ b: [UInt8]) { bytes = b }
     var size: UInt64 { UInt64(bytes.count) }
     var all: [UInt8] { bytes }
     var reads: Int { lock.withLock { count } }
-    func set(bad: Range<UInt64>? = nil, slow: Bool = false) { lock.withLock { self.bad = bad; self.slow = slow } }
+    func set(bad: Range<UInt64>? = nil, gone: Range<UInt64>? = nil, slow: Bool = false) { lock.withLock { self.bad = bad; self.gone = gone; self.slow = slow } }
     func read(_ offset: UInt64, _ length: Int) -> Reading {
         for _ in 0..<100 where lock.withLock({ slow }) { usleep(5000) }
         return lock.withLock {
             count += 1
+            if let gone, gone.overlaps(offset..<offset + UInt64(length)) { return .gone }
             if let bad, bad.overlaps(offset..<offset + UInt64(length)) { return .unreadable }
             return .data(Array(bytes[Int(offset)..<Int(offset) + length]))
         }
     }
     static func random(_ n: Int) -> Bytes { var x: UInt32 = 7; return Bytes((0..<n).map { _ in x = x &* 1_664_525 &+ 1_013_904_223; return UInt8(x >> 24) }) }
 
-    /// ext2 with blocks of 1 KB: inodes from block 5, folders from 40, files from 60.
-    static func linux() -> Bytes {
+    /// ext2 with blocks of 1 KB: inodes from block 5, folders from 40, files from 60. `pulledOut`: with an empty journal at 100.
+    static func linux(pulledOut: Bool = false) -> Bytes {
         var b = [UInt8](repeating: 0, count: 2 << 20)
         func number(_ v: Int, _ n: Int) -> [UInt8] { (0..<n).map { UInt8(truncatingIfNeeded: v >> ($0 * 8)) } }
         func put(_ at: Int, _ x: [UInt8]) { b.replaceSubrange(at..<at + x.count, with: x) }
@@ -38,6 +39,12 @@ private final class Bytes: ByteSource, @unchecked Sendable {
         func inode(_ n: Int, _ mode: Int, _ size: Int, _ block: Int) {
             let at = 5 * 1024 + (n - 1) * 256
             put(at, number(mode, 2)); put(at + 4, number(size, 4)); put(at + 16, number(1_600_000_000, 4)); put(at + 40, number(block, 4))
+        }
+        if pulledOut {
+            put(1024 + 92, number(4, 4)); put(1024 + 96, number(6, 4)); put(1024 + 224, number(8, 4))
+            inode(8, 0x8180, 4096, 100)
+            for k in 0..<4 { put(5 * 1024 + 7 * 256 + 40 + k * 4, number(100 + k, 4)) }
+            for (at, v) in [(0, 0xC03B_3998), (4, 4), (12, 1024), (16, 4), (20, 1), (24, 1)] { put(100 * 1024 + at, number(v, 4).reversed()) }
         }
         func folder(_ n: Int, _ block: Int, _ lines: [(Int, String)]) {
             inode(n, 0x41ED, 1024, block)
@@ -71,7 +78,7 @@ private final class NoDefaults: UserDefaults {
 /// A stick, disk 4, with two parts: the first is mounted, and the second may be Linux's.
 @MainActor private final class Bench: DeviceSource, DriveReader {
     let bytes: Bytes, folder: URL
-    var isLinux = false, mounted = true, isReadOnly = false, inUse = false, inSet = false, isDock = false
+    var isLinux = false, mounted = true, isReadOnly = false, inUse = false, inSet = false, isDock = false, hasOther = false, isSlow = false
     var asked: [String] = []
     var state = HelperState.ready, refusal: LinkReply?
     var changed: (@MainActor () -> Void)?
@@ -92,13 +99,14 @@ private final class NoDefaults: UserDefaults {
     func groups() -> [DriveGroup] {
         let disks = [DiskInfo(bsdName: "disk4", content: "", isWhole: true, isVirtual: false, sizeBytes: bytes.size), DiskInfo(bsdName: "disk4s1", content: "", isWhole: false, isVirtual: false)]
             + (isLinux ? [DiskInfo(bsdName: "disk4s2", content: "Linux", isWhole: false, isVirtual: false)] : [])
+            + (hasOther ? [DiskInfo(bsdName: "disk4s3", content: "", isWhole: false, isVirtual: false)] : [])
             + (isDock ? [DiskInfo(bsdName: "disk5", content: "", isWhole: true, isVirtual: false, sizeBytes: 9, unit: 1)] : [])
         let stick = AdapterInfo(product: "Stick", vendorID: 1, productID: 2, serial: "STICK-4711", locationID: 1, disks: disks, raidSets: inSet ? ["SET"] : [], kind: inSet || isDock ? .drive : .flashDrive)
         return DriveList.groups(adapters: [stick], mounted: mounted ? ["disk4s1": MountedVolume(name: "BOOT", path: "/Volumes/BOOT", isReadOnly: isReadOnly)] : [:],
-                                waiting: ["disk4s1": WaitingVolume(disk: "disk4s1", kind: "msdos", name: "BOOT", uuid: "U")])
+                                waiting: ["disk4s1": WaitingVolume(disk: "disk4s1", kind: "msdos", name: "BOOT", uuid: "U")].merging(hasOther ? ["disk4s3": WaitingVolume(disk: "disk4s3", kind: "msdos", name: "OTHER", uuid: "V")] : [:]) { a, _ in a })
     }
     func mount(_ disk: String) async -> UInt32? { asked.append(disk); mounted = true; return nil }
-    func unmount(_ disk: String) async -> UInt32? { asked.append("-" + disk); if inUse { return 0xC010 }; mounted = false; return nil }
+    func unmount(_ disk: String) async -> UInt32? { asked.append("-" + disk); while isSlow { try? await Task.sleep(nanoseconds: 5_000_000) }; if inUse { return 0xC010 }; mounted = false; return nil }
     func watch(_ changed: @escaping @MainActor () -> Void) { self.changed = changed }
     func install() async throws {}
     func remove() async throws {}
@@ -271,6 +279,143 @@ private final class NoDefaults: UserDefaults {
     #expect(RescueText.notices(s).first?.title == "It wasn’t shut down properly" && RescueText.notices(s).first?.isWarning == false)
     s.lacksNewest = true
     #expect(RescueText.notices(s).first?.isWarning == true)
+    s.summary.isFromSpare = true
+    #expect(RescueText.notices(s).first?.title == "The start of its Linux file system is gone")
+    s.summary.isFromSpare = false
     s.summary.linux = 0
     #expect(RescueText.notices(s).contains { $0.title == "Its files have no names here" })
+}
+
+@MainActor @Test func aFinishedImageOpensLikeAnyOther() async throws {
+    let b = Bench()
+    b.model.createImage(b.stick, at: b.image)
+    await b.until { b.rescue.phase == .imaged(whole: true) && b.mounted && b.model.reading == nil }
+    let page = b.rescue.id
+    b.model.rescue(from: b.image)
+    #expect(b.rescue.id != page && b.rescue.phase == .gallery && b.model.selection == .rescue(b.rescue.id))
+    // The same goes for one that isn't complete, but only one of the two may go on filling it.
+    let c = Bench()
+    c.bytes.set(bad: 1 << 20..<(1 << 20) + 512)
+    c.model.createImage(c.stick, at: c.image)
+    await c.until { c.rescue.phase == .imaged(whole: false) && c.mounted && c.model.reading == nil }
+    c.model.rescue(from: c.image)
+    await c.until { c.model.rescues.count == 1 && c.rescue.phase == .gallery }
+}
+
+@MainActor @Test func onlyWhatWasUnmountedIsMountedAgain() async {
+    let b = Bench()
+    b.hasOther = true                                                     // the user unmounted that one
+    b.model.refresh()
+    b.model.createImage(b.stick, at: b.image)
+    await b.until { b.rescue.phase == .imaged(whole: true) && b.mounted && b.model.mounting == nil }
+    #expect(b.asked == ["-disk4s1", "disk4s1"])
+}
+
+@MainActor @Test func theVolumeComesBackIfGoingOnFails() async throws {
+    let b = Bench(.linux(), isLinux: true)
+    let folder = b.folder.appendingPathComponent("Copies"), url = folder.appendingPathComponent("card.img")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    try DeviceCopy.create(at: url, device: RescueModel.identity(b.stick), size: b.stick.capacity).close()
+    b.model.copies.remember(url)
+    b.model.startRescue(b.stick)
+    b.refusal = .denied
+    b.rescue.goOn(with: b.stick, copy: try #require(b.rescue.earlier.first))
+    await b.until { b.rescue.phase == .choosing && b.asked.count == 2 }
+    #expect(b.mounted && b.rescue.blocked == .privacy)
+}
+
+@MainActor @Test func theVolumeComesBackIfThePageIsClosedMeanwhile() async {
+    let b = Bench()
+    b.isSlow = true
+    b.model.createImage(b.stick, at: b.image)
+    await b.until { b.asked == ["-disk4s1"] }
+    let closing = Task { await b.model.closeRescue(b.rescue) }
+    try? await Task.sleep(nanoseconds: 50_000_000)
+    b.isSlow = false
+    await closing.value
+    #expect(b.mounted && b.asked == ["-disk4s1", "disk4s1"] && !b.exists(b.image))
+}
+
+@MainActor @Test func workingWithPartOfACopyMountsTheVolumeAgain() async {
+    let b = Bench(.linux(), isLinux: true)
+    b.bytes.set(slow: true)
+    b.model.startRescue(b.stick)
+    b.rescue.wantsCopy = true
+    b.rescue.start()
+    await b.until { b.rescue.phase == .copying }
+    b.rescue.stop()
+    b.bytes.set()
+    await b.until { b.rescue.phase == .paused(.stopped) }
+    #expect(!b.mounted)
+    b.rescue.showFiles()
+    await b.until { b.mounted }
+    #expect(b.rescue.phase == .gallery)
+}
+
+@MainActor @Test func aCopyMadeFromDirectReadingIsMadeAtRest() async {
+    let b = Bench(.linux(), isLinux: true)
+    b.model.startRescue(b.stick)
+    b.rescue.start()
+    await b.until { b.rescue.folders?.isLoading == false && b.rescue.summary != nil }
+    b.inUse = true
+    b.rescue.makeCopy(in: b.folder)
+    await b.until { b.rescue.trouble != nil && b.rescue.phase == .gallery }
+    #expect(b.rescue.isDirect && b.rescue.folders != nil && b.mounted, "nothing was lost by trying")
+    b.inUse = false
+    b.asked = []
+    b.rescue.makeCopy(in: b.folder)
+    await b.until { b.rescue.phase == .gallery && !b.rescue.isDirect && b.mounted }
+    #expect(b.asked == ["-disk4s1", "disk4s1"])
+    // Some of it was read while macOS could write to it.
+    #expect(b.rescue.map?.isComplete == true && b.rescue.isMixed)
+}
+
+@MainActor @Test func halfOfALookIsNotKept() async {
+    let b = Bench(.linux(pulledOut: true), isLinux: true)
+    b.bytes.set(gone: 100 * 1024..<101 * 1024)
+    b.model.startRescue(b.stick)
+    b.rescue.start()
+    await b.until { b.rescue.isLost && b.rescue.candidate != nil && !b.rescue.isSearching }
+    b.bytes.set()
+    b.rescue.resume()
+    await b.until { !b.rescue.isLost && b.rescue.folders?.isLoading == false && b.rescue.summary?.unfinished == false }
+    #expect(b.rescue.folders?.volume.hasOldState == false && b.rescue.folders?.shown.isEmpty == false)
+}
+
+@MainActor @Test func aFileIsReadOnceForACloserLook() async throws {
+    let b = Bench(.linux(), isLinux: true)
+    b.model.startRescue(b.stick)
+    b.rescue.start()
+    await b.until { b.rescue.folders?.isLoading == false && b.rescue.summary != nil }
+    let file = try #require(b.rescue.folders?.shown.first { $0.name == "a.txt" })
+    b.rescue.open(file)
+    await b.until { b.rescue.looking != nil }
+    let first = b.rescue.looking
+    b.rescue.looking = nil
+    await b.until { b.rescue.opening == nil }
+    b.rescue.open(file)
+    await b.until { b.rescue.looking != nil }
+    #expect(b.rescue.looking == first)
+}
+
+@MainActor @Test func theNotesSayThatTheVolumesComeBack() async throws {
+    let b = Bench(.random(12 << 20))
+    b.bytes.set(slow: true)
+    b.model.createImage(b.stick, at: b.image)
+    await b.until { b.rescue.phase == .copying && b.bytes.reads > 2 }
+    b.rescue.stop()
+    b.bytes.set()
+    await b.until { b.rescue.phase == .paused(.stopped) }
+    // The command goes by these, and doesn't know the app's settings.
+    #expect(b.rescue.map?.comesBack == true && !b.rescue.mayHaveChanged)
+    b.rescue.resume()
+    await b.until { b.rescue.phase == .imaged(whole: true) }              // still unmounted, so nothing got mixed
+
+    // One that the command began.
+    let c = Bench(.random(12 << 20))
+    let copy = try DeviceCopy.create(at: c.image, device: RescueModel.identity(c.stick), size: c.stick.capacity)
+    copy.markComesBack()
+    copy.close()
+    c.model.rescue(from: c.image)
+    #expect(c.rescue.mayHaveChanged)
 }

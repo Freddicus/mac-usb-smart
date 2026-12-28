@@ -220,7 +220,7 @@ struct RescueView: View {
             } else {
                 switch rescue.phase {
                 case .choosing: Page { if rescue.isImage { ImageNotStarted(rescue: rescue) } else { RescueChoice(rescue: rescue) } }
-                case .imaged(let whole): Page { ImagedView(rescue: rescue, isWhole: whole) }
+                case .imaged(let whole): Page { ImagedView(rescue: rescue, isWhole: whole) }.modifier(AsksWhetherSame(rescue: rescue))
                 case .connecting: Page { connecting }
                 case .copying: Page { CopyingView(rescue: rescue) }
                 case .paused(let why): Page { PausedView(rescue: rescue, why: why) }
@@ -278,7 +278,7 @@ struct RescueChoice: View {
                 Section(title: sure ? "There is a copy of this \(rescue.noun) already" : "There is a copy of a \(rescue.noun) like this one") {
                     Paragraph("From \(copy.changed.formatted(date: .abbreviated, time: .shortened)), \(copy.map.isComplete ? "finished" : "\(copy.percent)% done")."
                         + (sure ? "" : " It has no serial number, so only you can tell whether it is the same one."))
-                    if !copy.map.isSettled, rescue.copies.mayHaveChanged(copy.url) { Paragraph(RescueText.mayHaveChanged).foregroundStyle(Theme.watch) }
+                    if !copy.map.isSettled, rescue.copies.mayHaveChanged(copy) { Paragraph(RescueText.mayHaveChanged).foregroundStyle(Theme.watch) }
                     // What a settled one lacks can be tried again from its list of files.
                     Button(copy.map.isSettled ? "Use This Copy" : "Go On With This Copy") {
                         if copy.map.isSettled { rescue.use(copy) } else { rescue.goOn(with: drive, copy: copy) }

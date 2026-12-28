@@ -319,3 +319,90 @@ private func tag(_ block: Int, _ flags: Int) -> [UInt8] {
         _ = v.used { false }
     }
 }
+
+@Test func aJournalOfAbsurdSizeIsLeftAlone() throws {
+    var m = MadeExt(incompatible: 0x46, compatible: 4)
+    m.file(12, 200, content(1, 100))
+    m.folder(2, 100, [(12, "still here")])
+    m.inode(8, mode: 0x8180, size: -1, map: MadeExt.extents([(0, 2000, 64)]))
+    let (_, v) = try open(m)
+    #expect(names(v) == ["still here"] && v.hasOldState)
+}
+
+@Test func aGapInTheJournalIsSaid() throws {
+    var m = MadeExt(incompatible: 0x46, compatible: 4)
+    m.file(12, 200, content(1, 100))
+    m.folder(2, 100, [(12, "old name")])
+    func top(_ name: String) -> [UInt8] { MadeExt.folder([(2, "."), (2, ".."), (12, name)]) }
+    journal(&m, [step(1, 7, tag(100, 8)), top("first"), step(2, 7), step(1, 8, tag(100, 8)), top("second"), step(2, 8)])
+    // The second change can't be read, and then the first one either.
+    let cases: [(Int, String)] = [(2004, "first"), (2001, "old name")]
+    for (bad, name) in cases {
+        let s = Bytes(m.finished)
+        s.bad = [bad * 1024..<(bad + 1) * 1024]
+        let v = try #require(LinuxVolume(s, Span(offset: 0, length: s.size)))
+        #expect(names(v) == [name] && v.hasOldState, "\(name)")
+    }
+    let (_, v) = try open(m)
+    #expect(names(v) == ["second"] && !v.hasOldState)
+}
+
+@Test func aFileBeyondTheEndOfAnImageKeepsItsPlaces() throws {
+    var m = MadeExt()
+    let a = content(1, 1024), b = content(2, 2048), c = content(3, 1024)
+    m.put(200, a); m.put(9400, b); m.put(300, c)
+    m.inode(12, mode: 0x81A4, size: 4096, map: MadeExt.extents([(0, 200, 1), (1, 9400, 2), (3, 300, 1)]))
+    m.inode(13, mode: 0x81A4, size: 2048, map: MadeExt.extents([(0, 9500, 2)]))
+    m.folder(2, 100, [(12, "video"), (13, "gone")])
+    // The disk was full in the middle of the second piece.
+    let s = Bytes(Array(m.finished[..<(9401 * 1024)])), v = try #require(LinuxVolume(s, Span(offset: 0, length: s.size))), r = Rescue(s)
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("macsmart-ext-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let items = r.collect([LinuxVolume.root], on: v).items, result = r.save(items, to: dir)
+    #expect(items.map(\.state) == [.incomplete, .incomplete])
+    #expect(result.saved.map(\.state) == [.incomplete] && result.failed.map(\.name) == ["gone"])
+    let half = Array(b[..<1024]), gap = [UInt8](repeating: 0, count: 1024), all: [UInt8] = joined(a, half, gap, c)
+    #expect(try Data(contentsOf: dir.appendingPathComponent("Damaged/video")) == Data(all))
+    // That is damage on the card, and no trouble with writing.
+    #expect(RescueReport(name: "", items: items, summary: .init(linux: 1, searchedByContent: true), saved: result).exitCode == 4)
+    let lost = Rescue.SaveResult(failed: [(item: 1, name: "gone", problem: .nowhere)])
+    #expect(RescueReport(name: "", items: [], summary: .init(searchedByContent: true), saved: lost).exitCode == 4)
+}
+
+@Test func aFolderWithLinesThatCannotBeReadIsNotWhole() throws {
+    var m = MadeExt()
+    m.file(12, 200, content(4, 999))
+    m.file(70, 9000, content(5, 999))
+    m.folder(2, 100, [(12, "a"), (70, "b")])
+    let s = Bytes(m.finished), at = MadeExt.at(70)
+    s.bad = [at..<at + 256]
+    let v = try #require(LinuxVolume(s, Span(offset: 0, length: s.size))), l = v.list(LinuxVolume.root)
+    #expect(l.entries.map(\.isDamaged) == [false, true] && l.isCut)
+}
+
+@Test func whatIsLeftOfAnOldLinuxVolumeDoesNotPassForACurrentOne() throws {
+    var m = MadeExt()
+    let gif = joined(Array("GIF89a".utf8), little(1, 2), little(1, 2), [0, 0, 0, 0x2C], little(0, 8), [0, 2, 200], content(1, 200), [0, 0x3B])
+    m.folder(2, 100, [])
+    m.put(4000, gif)                                                      // the old map calls it used
+    var b = m.finished
+    b.replaceSubrange(0..<3 * 1024, with: [UInt8](repeating: 0, count: 3 * 1024))
+    // Formatted as something else since.
+    let others: [(Int, String)] = [(0, "XFSB"), (65_600, "_BHRfS_M"), (4086, "SWAPSPACE2"), (512, "LABELONE")]
+    for (at, name) in others {
+        let magic = Array(name.utf8)
+        var c = b
+        c.replaceSubrange(at..<at + magic.count, with: magic)
+        #expect(Partitions.find(Bytes(c)).map(\.format) == [.unknown], "\(at)")
+    }
+    // Nobody can tell whether the spare one is still true, so all of it is searched.
+    let r = Rescue(Bytes(b))
+    #expect(r.linux.map(\.isFromSpare) == [true] && r.usuallyByContent)
+    var found: [RescueItem] = []
+    let sum = r.search(byContent: true) { found += $0 }
+    #expect(found.count == 1 && sum.isFromSpare && !sum.lostStart)
+    #expect(LinuxReport.top(r.linux[0], number: nil, saving: false).contains("spare"))
+    let (_, v) = try open(m)
+    #expect(!v.isFromSpare)
+}

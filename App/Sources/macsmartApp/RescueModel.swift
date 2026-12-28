@@ -112,6 +112,8 @@ import MacSmartRescue
     private var tabWasChosen = false
     @Published private(set) var opening: Int?
     @Published var looking: URL?
+    /// Files of Linux folders that were opened for a closer look.
+    private var lookedAt: [String: RescueItem] = [:]
     @Published private(set) var copy: URL?
     /// Made by a rescue, so there are notes beside it, and it may be thrown away when it isn't needed.
     @Published private(set) var isOurCopy = false
@@ -134,6 +136,7 @@ import MacSmartRescue
     var putBack: (DriveInfo) async -> Void = { _ in }
     /// The device whose volumes are unmounted because of this copy.
     private(set) var takenOffline: DriveInfo?
+    private var goingOffline: Task<AppModel.Trouble?, Never>?, comingBack: Task<Void, Never>?
     /// It went on although macOS could have changed the device in between.
     var isMixed: Bool { source?.map.isMixed == true }
 
@@ -197,7 +200,7 @@ import MacSmartRescue
         folder = url.deletingLastPathComponent()
         copy = url
         isOurCopy = FileManager.default.fileExists(atPath: DeviceCopy.mapURL(for: url).path)
-        mayHaveChanged = copies.mayHaveChanged(url)
+        mayHaveChanged = copies.mayHaveChanged(url) || map.comesBack
         phase = .gallery
         findDevice()
         search()
@@ -297,6 +300,7 @@ import MacSmartRescue
                 var url = RescueCopies.newURL(in: folder, name: drive.name, size: ReportText.size(size))
                 if case .image(let chosen) = purpose { url = chosen }
                 source = try DeviceCopy.create(at: url, device: RescueModel.identity(drive), size: size)
+                if takenOffline != nil { source?.markComesBack() }
                 copy = url
                 isOurCopy = true
                 copies.remember(url)
@@ -312,23 +316,40 @@ import MacSmartRescue
     /// A copy whose parts come from different times is worth little, so macOS must not write to the device meanwhile.
     private func goOffline(_ drive: DriveInfo) async -> Bool {
         guard !drive.isAtRest else { return true }
-        let why = await takeOffline(drive)
-        if why == nil { takenOffline = drive }
+        // Closing waits for this, or nobody would mount them again.
+        let task = Task { () -> AppModel.Trouble? in
+            let why = await takeOffline(drive)
+            if why == nil { takenOffline = drive }
+            return why
+        }
+        goingOffline = task
+        let why = await task.value
+        goingOffline = nil
         guard !isClosed, !stopping else { return false }
         trouble = why
         return why == nil
     }
 
-    /// What was unmounted for this copy is mounted again.
-    func comeBack() async {
-        guard let drive = takenOffline else { return }
-        takenOffline = nil
-        await putBack(drive)
+    /// What was unmounted for this copy is mounted again. On a page that is closing, only once nothing reads any more:
+    /// `closeRescue` sees to that.
+    func comeBack(closing: Bool = false) async {
+        guard closing || !isClosed else { return }
+        if let drive = takenOffline {
+            takenOffline = nil
+            comingBack = Task { await putBack(drive) }
+        }
+        await comingBack?.value
     }
 
     private func giveUp(_ phase: Phase) async {
         give(back: phase)
         await comeBack()
+    }
+
+    /// As it was before the click: also with what was mounted then.
+    private func goBack(to before: Phase, with drive: DriveInfo) async {
+        give(back: before)
+        if !isDirect, !drive.isAtRest { await comeBack() }
     }
 
     /// Goes on with a copy, from this rescue or an earlier one.
@@ -343,8 +364,8 @@ import MacSmartRescue
         self.drive = drive
         candidate = nil
         Task {
-            if !isDirect { guard await goOffline(drive) else { return give(back: before) } }
-            guard let link = await connect(drive, directly: isDirect) else { return give(back: before) }
+            if !isDirect { guard await goOffline(drive) else { return await goBack(to: before, with: drive) } }
+            guard let link = await connect(drive, directly: isDirect) else { return await goBack(to: before, with: drive) }
             if isDirect { return await reconnect(link) }
             await endSearch()
             if let earlier {
@@ -355,12 +376,14 @@ import MacSmartRescue
                 } catch {
                     hangUp()
                     trouble = .init(title: "That copy can’t be used", text: ReportText.sentence(error.localizedDescription))
-                    return give(back: before)
+                    return await goBack(to: before, with: drive)
                 }
+                mayHaveChanged = copies.mayHaveChanged(earlier)
                 copy = earlier.url
                 folder = earlier.url.deletingLastPathComponent()
                 isOurCopy = true
             }
+            if takenOffline != nil { source?.markComesBack() }
             await fill(link)
         }
     }
@@ -380,7 +403,7 @@ import MacSmartRescue
         }
         copy = earlier.url
         isOurCopy = true
-        mayHaveChanged = copies.mayHaveChanged(earlier.url)
+        mayHaveChanged = copies.mayHaveChanged(earlier)
         isNewest()
         showFiles()
     }
@@ -552,6 +575,8 @@ import MacSmartRescue
         candidate = nil
         findDevice()
         search()
+        // Nobody would look for them here.
+        Task { await comeBack() }
     }
 
     private func startDirectly() {
@@ -596,12 +621,15 @@ import MacSmartRescue
     /// From reading directly to a copy. Everything that was read stays, and isn't read again.
     func makeCopy(in folder: URL) {
         guard isDirect, saving == nil, phase == .gallery, let source, let scratch else { return }
-        self.folder = folder
-        let link = self.link
+        let link = self.link, wasAtRest = drive?.isAtRest != false
         begin()
-        folders = nil
-        showsFolders = false
         making = Task {
+            // Until now, macOS could write to the parts that it had mounted.
+            // If the app quits meanwhile, what was read is still kept.
+            if let drive, !isLost { guard await goOffline(drive) || isClosed else { return await giveUp(.gallery) } }
+            self.folder = folder
+            folders = nil
+            showsFolders = false
             await endSearch()
             let url = RescueCopies.newURL(in: folder, name: drive?.name ?? name, size: ReportText.size(size)), old = source.url
             let moved: Result<DeviceCopy, Error> = await away {
@@ -617,14 +645,18 @@ import MacSmartRescue
                 }
             }
             // First of all, or nobody would know about it.
-            if case .success = moved { copies.remember(url) }
+            if case .success(let copy) = moved {
+                copies.remember(url)
+                if !wasAtRest { copy.markMixed() }
+                if takenOffline != nil { copy.markComesBack() }
+            }
             guard !isClosed else { return }
             switch moved {
             case .failure(let error):
                 self.source = try? DeviceCopy.open(old, live: isLost ? nil : link?.source, limit: source.limit)
                 trouble = .init(title: "The copy couldn’t be started", text: error.localizedDescription)
                 summary = nil
-                give(back: .gallery)
+                await giveUp(.gallery)
             case .success(let copy):
                 self.source = copy
                 self.copy = url
@@ -714,6 +746,7 @@ import MacSmartRescue
         let hadFolders = folders != nil
         let old = previews
         previews = (try? temporary()).map { RescuePreviews(rescue, folder: $0) }
+        lookedAt = [:]
         items = []
         visible = []
         selected = []
@@ -729,13 +762,14 @@ import MacSmartRescue
         Task {
             await old?.close()
             let awake = ProcessInfo.processInfo.beginActivity(options: isDirect ? [.userInitiated, .idleSystemSleepDisabled] : .userInitiated, reason: "Looking for files")
-            let linux = await away { rescue.linux }
+            let (linux, isWhole) = await away { (rescue.linux, rescue.hasLooked) }
             guard !isClosed, self.rescue === rescue else { return }
-            if !hadFolders, !linux.isEmpty {
+            // If the device went away meanwhile, they are read again when it's back.
+            if !hadFolders, !linux.isEmpty, isWhole {
                 folders = LinuxFolders(linux)
                 if !tabWasChosen { showsFolders = true }
             }
-            let all = byContent ?? (!isDirect && linux.isEmpty)
+            let all = byContent ?? rescue.usuallyByContent
             searchesAll = all
             let sum = await away { rescue.search(byContent: all, cancelled: { flag.isSet }, progress: { latest.put($0) }) { inbox.put($0) } }
             ProcessInfo.processInfo.endActivity(awake)
@@ -788,8 +822,18 @@ import MacSmartRescue
 
     /// For Quick Look.
     func open(_ e: LinuxVolume.Entry) {
-        guard let rescue, let folders, !isLost, let item = rescue.item(e, on: folders.volume, in: []) else { return }
-        open(item)
+        guard let previews, let folders, !isLost, opening == nil else { return }
+        let key = "\(folders.number) \(e.id)", volume = folders.volume
+        // The same item has the same preview, so nothing is read or written twice.
+        if let known = lookedAt[key] { return open(known) }
+        opening = 0
+        Task {
+            let item = await previews.item(e, on: volume)
+            opening = nil
+            guard let item, !isClosed, self.previews === previews else { return }
+            if item.state != .incomplete { lookedAt[key] = item }
+            open(item)
+        }
     }
 
     /// Everything that is selected, with all that is in the folders. nil if it was stopped, or there is none.
@@ -887,6 +931,7 @@ import MacSmartRescue
         if isLinking { reader.stopLinking() }
         hangUp()
         await making?.value
+        _ = await goingOffline?.value
         await previews?.close()
         let source = source
         await away { source?.close() }

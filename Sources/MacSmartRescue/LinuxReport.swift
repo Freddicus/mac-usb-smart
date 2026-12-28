@@ -26,12 +26,13 @@ public enum LinuxReport {
         var out = "\(name), Linux file system\(v.label.map { " \"" + safe($0) + "\"" } ?? "")\n\(path(folder))\n\n"
         for e in sorted(l.entries) { out += line(e) }
         if l.entries.isEmpty, !l.isCut { out += "This folder is empty.\n" }
-        if l.isCut { out += "\nPart of this folder can't be read. There may be more in it.\n" }
+        if l.isCut { out += "\nPart of this folder can't be read, so something in it may be missing.\n" }
         return out + state(v)
     }
 
     private static func state(_ v: LinuxVolume) -> String {
-        (v.replayed > 0 ? "\nIt wasn't shut down properly. Its last changes were read from its journal; nothing was changed on it.\n" : "")
+        (v.isFromSpare ? "\nThe start of this file system is gone, and its folders come from a spare copy. If it was formatted again since, they are old, and the files may hold something else.\n" : "")
+            + (v.replayed > 0 ? "\nIt wasn't shut down properly. Its last changes were read from its journal; nothing was changed on it.\n" : "")
             + (v.hasOldState ? "\nIt wasn't shut down properly, and some of its last changes can't be read. The newest files may be missing or old.\n" : "")
     }
 

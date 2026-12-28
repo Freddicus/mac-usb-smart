@@ -55,6 +55,8 @@ public final class Rescue: @unchecked Sendable {
         public var linux = 0
         /// The start of the file system is gone, but its folders were found.
         public var lostStart = false
+        /// The start of a Linux file system is gone, and its folders come from a spare copy. They may be old.
+        public var isFromSpare = false
         public var searchedByContent = false
         /// The user stopped it, or the device disappeared.
         public var unfinished = false
@@ -144,7 +146,9 @@ public final class Rescue: @unchecked Sendable {
     /// The Linux file systems, to open folder by folder.
     public var linux: [LinuxVolume] { find().linux }
     /// Whether to look by content too if nobody said so. With a Linux file system, that is a search for deleted files.
-    public var usuallyByContent: Bool { !isDirect && linux.isEmpty }
+    public var usuallyByContent: Bool { !isDirect && linux.allSatisfy(\.isFromSpare) }
+    /// Whether the first look got to its end. If the device went away meanwhile, `linux` may be half of it.
+    public var hasLooked: Bool { finding.withLock { found != nil } }
 
     private func look(byContent: Bool, cancelled: @escaping () -> Bool, progress: (Stage) -> Void, found: ([RescueItem]) -> Void) -> Summary {
         var out = Summary()
@@ -152,6 +156,7 @@ public final class Rescue: @unchecked Sendable {
         let linux = linux
         out.volumes = volumes
         out.linux = linux.count
+        out.isFromSpare = linux.contains(where: \.isFromSpare)
 
         if out.volumes.contains(where: { $0.format == .camera }), let card = CameraCard(source) {
             camera = card
@@ -205,7 +210,7 @@ public final class Rescue: @unchecked Sendable {
         }
 
         // Their files are listed folder by folder, and what isn't in a file is in the free space.
-        if byContent { for v in linux where !cancelled() { covered = covered.union(v.used(cancelled: cancelled)) } }
+        if byContent { for v in linux where !v.isFromSpare && !cancelled() { covered = covered.union(v.used(cancelled: cancelled)) } }
 
         if byContent, !cancelled() {
             // One pass: starts of files, and folders if there is no file system that knows them.

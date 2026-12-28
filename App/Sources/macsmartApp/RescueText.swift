@@ -107,6 +107,9 @@ enum RescueText {
         }
         let short = RescueReport(name: "", items: [], summary: sum).shortfall
         if let short { out.append(.init(title: "Recordings are missing", text: ReportText.sentence(short))) }
+        if sum.isFromSpare {
+            out.append(.init(title: "The start of its Linux file system is gone", text: "Its folders come from a spare copy. If the \(s.noun) was formatted again since, they are old, and the files may hold something else."))
+        }
         if sum.linux > 0, s.wasPulledOut {
             out.append(.init(title: "It wasn’t shut down properly", text: s.lacksNewest ? "Some of its last changes can’t be read, so the newest files may be missing or old. Nothing was changed on it."
                 : "macsmart read its last changes from its journal, and changed nothing on it.", isWarning: s.lacksNewest))

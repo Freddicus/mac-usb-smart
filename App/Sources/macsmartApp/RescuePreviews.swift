@@ -82,6 +82,11 @@ enum Scratch {
         return try await make(item, in: place, sketch: false) { closed.isSet }.get()
     }
 
+    /// Finding out where a Linux file is can take a failing device long, too.
+    func item(_ e: LinuxVolume.Entry, on volume: LinuxVolume) async -> RescueItem? {
+        await withCheckedContinuation { c in queue.async { [rescue, closed] in c.resume(returning: closed.isSet ? nil : rescue.item(e, on: volume, in: [])) } }
+    }
+
     private func make(_ item: RescueItem, in place: URL, sketch: Bool, cancelled: @escaping () -> Bool) async -> Result<URL, Error> {
         await withCheckedContinuation { continuation in
             queue.async { [rescue] in

@@ -49,6 +49,8 @@ struct RescueCopies {
 
     /// macOS mounted the device since it was last read into this copy, or tried to. Kept until the copy goes on.
     func mayHaveChanged(_ copy: URL) -> Bool { preferences.changedCopies.contains { $0.path == copy.path } }
+    /// Also one that the command began, with the volumes unmounted: they have been back since.
+    func mayHaveChanged(_ copy: RescueCopy) -> Bool { mayHaveChanged(copy.url) || copy.map.comesBack }
     func set(mayHaveChanged: Bool, _ copy: URL) {
         guard mayHaveChanged != self.mayHaveChanged(copy) else { return }
         if mayHaveChanged { preferences.changedCopies.append(copy) } else { preferences.changedCopies.removeAll { $0.path == copy.path } }

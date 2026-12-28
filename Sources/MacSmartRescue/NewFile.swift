@@ -67,7 +67,12 @@ final class NewFile {
         try flush()
         length += n
         errno = 0
-        guard length < UInt64(Int64.max), ftruncate(fd, off_t(length)) == 0, lseek(fd, 0, SEEK_END) >= 0 else { throw SaveProblem.current() }
+        guard length < UInt64(Int64.max) else { throw SaveProblem.tooLarge }
+        guard ftruncate(fd, off_t(length)) == 0, lseek(fd, 0, SEEK_END) >= 0 else {
+            // Where zeros do take up room, as on exFAT, one file can claim more than the disk has. The next one may well fit.
+            let p = SaveProblem.current()
+            throw p == .diskFull ? .tooLarge : p
+        }
     }
     func overwrite(at offset: UInt64, _ b: [UInt8]) throws {
         try flush()

@@ -28,7 +28,7 @@ public struct RescueReport: Sendable {
     }
     private var lost: Int { summary.emptyRecordings.count + (saved?.failed.filter { $0.problem == .nothingThere }.count ?? 0) }
     private var cut: Int { summary.cutRecordings + (saved?.cut ?? 0) }
-    public var hasDamage: Bool { summary.unread > 0 || lost > 0 || cut > 0 || states.contains { $0 == .damaged || $0 == .incomplete } }
+    public var hasDamage: Bool { summary.unread > 0 || lost > 0 || cut > 0 || states.contains { $0 == .damaged || $0 == .incomplete } || saved?.failed.contains { $0.problem == .nowhere } == true }
     /// Something may be there that wasn't looked for, or wasn't saved.
     public var isUnfinished: Bool { summary.unfinished || saved?.ended != nil || items.isEmpty && !summary.searchedByContent }
 
@@ -36,7 +36,7 @@ public struct RescueReport: Sendable {
     public var exitCode: Int32 {
         if saved?.ended?.problem == .stopped { return 130 }
         if isUnfinished { return 5 }
-        if saved?.failed.contains(where: { $0.problem != .nothingThere }) == true { return 1 }
+        if saved?.failed.contains(where: { ![.nothingThere, .nowhere].contains($0.problem) }) == true { return 1 }
         return hasDamage ? 4 : 0
     }
 
@@ -149,7 +149,7 @@ public struct RescueReport: Sendable {
                                unnamed: i.unnamed, savedAs: mine?.map(\.url.path))
         }
         let out = Output(name: name, volumes: summary.volumes.map { .init(format: $0.format.rawValue, offset: $0.span.offset, length: $0.span.length) },
-                         lostStart: summary.lostStart, searchedByContent: summary.searchedByContent, finished: !isUnfinished, unreadBytes: summary.unread, recordingsMissing: lost, recordingsCut: cut, items: list,
+                         lostStart: summary.lostStart || summary.isFromSpare, searchedByContent: summary.searchedByContent, finished: !isUnfinished, unreadBytes: summary.unread, recordingsMissing: lost, recordingsCut: cut, items: list,
                          failed: saved?.failed.map { .init(name: $0.name, problem: "\($0.problem)") }, ended: saved?.ended.map { .init(name: $0.name, problem: "\($0.problem)") })
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]

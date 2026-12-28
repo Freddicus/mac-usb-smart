@@ -605,11 +605,6 @@ import SwiftUI
             return no("The image can’t be on the \(drive.kind.noun) itself", "Choose a place on this Mac or on another disk.")
         }
         if openRescue(from: url) != nil { return no("That file is open here", "Close its rescue first, or choose another name.") }
-        // macOS has asked whether to replace it.
-        for old in [url, DeviceCopy.mapURL(for: url)] where FileManager.default.fileExists(atPath: old.path) {
-            do { try FileManager.default.trashItem(at: old, resultingItemURL: nil) } catch { return no("The old file couldn’t be moved to the Trash", error.localizedDescription) }
-        }
-        copies.forget(url)
         if let free = RescueCopies.free(at: url.deletingLastPathComponent()), free < drive.capacity {
             let alert = NSAlert()
             alert.messageText = "There may not be enough room"
@@ -618,6 +613,11 @@ import SwiftUI
             alert.addButton(withTitle: "Cancel")
             guard alert.runModal() == .alertFirstButtonReturn else { return nil }
         }
+        // macOS has asked whether to replace it. Last of all, so that Cancel leaves it alone.
+        for old in [url, DeviceCopy.mapURL(for: url)] where FileManager.default.fileExists(atPath: old.path) {
+            do { try FileManager.default.trashItem(at: old, resultingItemURL: nil) } catch { return no("The old file couldn’t be moved to the Trash", error.localizedDescription) }
+        }
+        copies.forget(url)
         return url
     }
 
@@ -659,7 +659,15 @@ import SwiftUI
         // The notes beside a copy mean that copy.
         let isNotes = file.pathExtension == "macsmart" && FileManager.default.fileExists(atPath: file.deletingPathExtension().path)
         let copy = isNotes ? file.deletingPathExtension() : file
-        if let open = openRescue(from: copy) { return selection = .rescue(open.id) }
+        if let open = openRescue(from: copy) {
+            guard case .imaged = open.phase else { return selection = .rescue(open.id) }
+            // The page of an image that isn't complete has nothing to browse, and only one of the two may go on filling it.
+            Task {
+                await closeRescue(open)
+                if openRescue(from: copy) == nil { rescue(from: copy) }
+            }
+            return
+        }
         do {
             show(try RescueModel(copy: copy, reader: reader, copies: copies) { [weak self] in self?.devices.groups().flatMap(\.drives) ?? [] })
         } catch {
@@ -672,7 +680,8 @@ import SwiftUI
         func file(_ u: URL) -> NSObjectProtocol? { (try? URL(fileURLWithPath: u.path).resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier }
         let wanted = file(copy)
         return rescues.first { r in
-            guard let c = r.copy else { return false }
+            // Nothing fills a finished image any more: it's a file like any other.
+            guard r.phase != .imaged(whole: true), let c = r.copy else { return false }
             return c.path == copy.path || wanted.map { w in file(c).map { w.isEqual($0) } ?? false } ?? false
         }
     }
@@ -747,7 +756,7 @@ import SwiftUI
     /// Stops whatever it is doing. The copy stays, unless the user has no use for it any more.
     func closeRescue(_ old: RescueModel, discardingCopy: Bool = false) async {
         await old.close()
-        await old.comeBack()
+        await old.comeBack(closing: true)
         guard rescues.contains(where: { $0 === old }) else { return }
         var problem: Error?
         if discardingCopy { do { try old.discardCopy() } catch { problem = error } }
@@ -803,7 +812,8 @@ import SwiftUI
         await bringUp(drive)
     }
 
-    private func bringUp(_ drive: DriveInfo) async {
+    /// `only`: of these disks.
+    private func bringUp(_ drive: DriveInfo, only: Set<String>? = nil) async {
         func current() -> DriveInfo? { still(drive) }
         let id = UUID()
         mountID = id
@@ -813,7 +823,7 @@ import SwiftUI
         rescues.filter { $0.belongs(to: drive) }.forEach { $0.willBeMounted() }
         unfinishedCopies(of: drive).forEach { copies.set(mayHaveChanged: true, $0.url) }
         var failed: [(volume: WaitingVolume, status: UInt32)] = []
-        for volume in drive.waiting {
+        for volume in drive.waiting where only?.contains(volume.disk) != false {
             let status = await devices.mount(volume.disk)
             guard mounting == drive.id, mountID == id else { return }         // it was pulled out
             if let status { failed.append((volume, status)) }
@@ -838,7 +848,10 @@ import SwiftUI
         guard let drive = still(old) else { return Trouble(title: "That didn’t work", text: "Something changed while macsmart was connecting. Try it again.") }
         guard !drive.isAtRest else { return nil }
         await unmount(drive)
-        guard let now = still(old), !now.isAtRest else { return nil }
+        guard let now = still(old), !now.isAtRest else {
+            tookOffline[drive.id] = drive.mountedDisks
+            return nil
+        }
         // It's about the copy, so the copy's page says it.
         let why = troubles[now.id]
         troubles[now.id] = nil
@@ -848,10 +861,16 @@ import SwiftUI
 
     /// Also when the app quits: nobody should have to wonder where a volume went.
     private func putBack(_ old: DriveInfo) async {
+        guard let disks = tookOffline.removeValue(forKey: old.id) else { return }
+        // Another drive's volumes may be on their way just now.
+        for _ in 0..<600 where movesVolumes { try? await Task.sleep(nanoseconds: 50_000_000) }
         refresh()
-        guard let drive = still(old), drive.mounts.isEmpty, !drive.waiting.isEmpty, !movesVolumes, !isBeingRead(drive) else { return }
-        await bringUp(drive)
+        // Only those: what was unmounted before may be so for a reason. A Linux partition can be read while others are mounted.
+        guard let drive = still(old), drive.waiting.contains(where: { disks.contains($0.disk) }), !movesVolumes, !isBeingRead(drive) || drive.partitionFormat != nil else { return }
+        await bringUp(drive, only: disks)
     }
+    /// The disks that were unmounted for a copy, by drive.
+    private var tookOffline: [DriveInfo.ID: Set<String>] = [:]
 
     /// The device, if it is still there. Its disk number can be another one's by now.
     private func still(_ old: DriveInfo) -> DriveInfo? {

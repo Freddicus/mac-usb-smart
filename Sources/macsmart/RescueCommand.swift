@@ -292,6 +292,8 @@ func copyDevice(_ s: ServedSource, _ known: CopyMap.Device, _ label: String, to 
         }
     } catch { fail(explain(error)) }
 
+    // Begun with its volumes unmounted, and macOS had them since.
+    if image == nil, copy.map.comesBack, copy.map.done.total > 0 { copy.markMixed() }
     if image?.comesBack == true { copy.markComesBack() }
     // Once its volumes were mounted again, an image has to start over.
     let goesOn = image?.comesBack != true

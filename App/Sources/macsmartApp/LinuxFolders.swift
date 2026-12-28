@@ -145,7 +145,7 @@ struct FoldersView: View {
             if folders.isCut {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.watch).accessibilityHidden(true)
-                    Text("Part of this folder can’t be read. There may be more in it.")
+                    Text("Part of this folder can’t be read, so something in it may be missing.")
                     Spacer()
                 }
                 .padding(.horizontal, 20).padding(.vertical, 8)

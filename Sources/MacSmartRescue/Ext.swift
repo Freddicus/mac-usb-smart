@@ -27,7 +27,7 @@ public final class LinuxVolume: @unchecked Sendable {
     }
     public struct Listing: Equatable, Sendable {
         public var entries: [Entry] = []
-        /// Part of the folder couldn't be read, or makes no sense.
+        /// Part of the folder, or what is known about something in it, couldn't be read, or makes no sense.
         public var isCut = false
         public init(entries: [Entry] = [], isCut: Bool = false) { self.entries = entries; self.isCut = isCut }
     }
@@ -38,6 +38,9 @@ public final class LinuxVolume: @unchecked Sendable {
     public private(set) var replayed = 0
     /// It has changes that macsmart can't apply, because they are kept in a way or a place that it doesn't read.
     public private(set) var hasOldState = false
+    /// Its superblock is gone, and a spare one took its place. If the device was formatted as something else since,
+    /// all of this is old, and nobody can tell.
+    public let isFromSpare: Bool
     public static let root = Entry(id: 0, name: "", kind: .folder, size: 0, modified: nil, inode: 2)
 
     private let source: ByteSource
@@ -87,7 +90,8 @@ public final class LinuxVolume: @unchecked Sendable {
             journal = compatible & 4 != 0 ? b.le32(224) : 0
             let name = b[120..<136].prefix { $0 != 0 }
             label = name.isEmpty ? nil : String(decoding: name, as: UTF8.self)
-            guard blocks > first, blocks < 1 << 48, first <= 1, perGroup >= 8, perGroup <= block * 8 << 4, inodesPerGroup > 0, inodes >= 11,
+            // No place in it may be too high to count with.
+            guard blocks > first, blocks <= (1 << 60) / block, first <= 1, perGroup >= 8, perGroup <= block * 8 << 4, inodesPerGroup > 0, inodes >= 11,
                   inodeSize >= 128, inodeSize & (inodeSize - 1) == 0, UInt64(inodeSize) <= block, descriptor <= 1024, descriptor & (descriptor - 1) == 0,
                   (blocks - first) / perGroup < 1 << 26, UInt64(inodesPerGroup) * UInt64((blocks - first + perGroup - 1) / perGroup) >= UInt64(inodes) else { return nil }
         }
@@ -100,20 +104,30 @@ public final class LinuxVolume: @unchecked Sendable {
     }
 
     /// The first superblock, or else one of the spare ones where the usual sizes put them.
-    static func layout(_ source: ByteSource, _ span: Span) -> Layout? {
-        if let l = Layout(source.window(offset: span.offset + 1024, length: 1024).bytes) { return l }
+    static func layout(_ source: ByteSource, _ span: Span) -> (Layout, isSpare: Bool)? {
+        if let l = Layout(source.window(offset: span.offset + 1024, length: 1024).bytes) { return (l, false) }
+        guard !isTaken(source, span.offset) else { return nil }
         for (block, at) in [(4096, 32768), (1024, 8193), (2048, 16384)] as [(UInt64, UInt64)] {
             let b = source.window(offset: span.offset + block * at, length: 1024).bytes
             // It says itself which group it belongs to.
-            if let l = Layout(b), l.block == block, b.le16(90) == 1 { return l }
+            if let l = Layout(b), l.block == block, b.le16(90) == 1 { return (l, true) }
         }
         return nil
+    }
+
+    /// Something else is there now, though the spare superblocks of an old file system can outlive it for years.
+    private static func isTaken(_ source: ByteSource, _ at: UInt64) -> Bool {
+        let b = source.window(offset: at, length: 65_536 + 128).bytes
+        // XFS, Btrfs, LVM, F2FS, two kinds of Linux RAID, and swap with small and large pages.
+        return b.matches(0, "XFSB") || b.matches(65_600, "_BHRfS_M") || b.matches(512, "LABELONE") || b.le32(1024) == 0xF2F5_2010
+            || b.le32(0) == 0xA92B_4EFC || b.le32(4096) == 0xA92B_4EFC || [4096, 16_384, 65_536].contains { b.matches($0 - 10, "SWAPSPACE2") }
     }
 
     private struct Group { var inodes: UInt64, bitmap: UInt64, isUntouched: Bool }
 
     public init?(_ source: ByteSource, _ span: Span) {
-        guard let l = LinuxVolume.layout(source, span) else { return nil }
+        guard let (l, isSpare) = LinuxVolume.layout(source, span) else { return nil }
+        isFromSpare = isSpare
         self.source = source
         self.span = span
         layout = l
@@ -227,6 +241,7 @@ public final class LinuxVolume: @unchecked Sendable {
 
     /// In the order of the file, without holes. nil if part of the map is missing or makes no sense.
     private func runs(_ i: Inode) -> [Run]? {
+        guard i.size <= LinuxVolume.largestFile else { return nil }
         let needed = (i.size + layout.block - 1) / layout.block
         var out: [Run] = [], nodes = 0, good = true
         func add(_ at: UInt64, _ block: UInt64, _ count: UInt64) {
@@ -318,7 +333,9 @@ public final class LinuxVolume: @unchecked Sendable {
                 let name = b[at + 8..<at + 8 + length]
                 if name.elementsEqual([0x2E]) || name.elementsEqual([0x2E, 0x2E]) { continue }
                 guard out.entries.count < LinuxVolume.mostEntries else { return false }
-                out.entries.append(entry(n, name, id: place + UInt64(at), hidden: hidden))
+                let e = entry(n, name, id: place + UInt64(at), hidden: hidden)
+                if e.isDamaged { out.isCut = true }
+                out.entries.append(e)
             }
             return true
         }
@@ -412,9 +429,18 @@ public final class LinuxVolume: @unchecked Sendable {
             add(Span(offset: place(r.block), length: n))
         }
         if at < i.size { add(.hole(i.size - at)) }
-        if lost || f.extents.contains(where: { !$0.isHole && $0.end > source.size }) {
+        if lost { f.cut = true }
+        // The image ends before the file system does. What comes later in the file must stay in its place.
+        if f.extents.contains(where: { !$0.isHole && $0.end > source.size }) {
             f.cut = true
-            f.extents.removeAll { !$0.isHole && $0.end > source.size }
+            let whole = f.extents
+            f.extents = []
+            for s in whole {
+                let there = s.isHole ? 0 : s.offset < source.size ? min(s.length, source.size - s.offset) : 0
+                add(Span(offset: s.offset, length: there))
+                if s.length > there { add(.hole(s.length - there)) }
+            }
+            if f.extents.allSatisfy(\.isHole) { f.extents = [] }
         }
         return f
     }
@@ -473,7 +499,10 @@ public final class LinuxVolume: @unchecked Sendable {
         var writes: [(target: UInt64, from: UInt64, escaped: Bool, sequence: UInt32)] = []
         var takenBack: [UInt64: UInt32] = [:]
         var open: [(target: UInt64, from: UInt64, escaped: Bool, sequence: UInt32)] = [], openBack: [UInt64] = []
-        scan: while steps < end, let b = block(n), b.matches(0, LinuxVolume.magic), b.be32(8) == sequence {
+        scan: while steps < end {
+            // Not the end of it: what comes after this is missing.
+            guard let b = block(n) else { hasOldState = true; break }
+            guard b.matches(0, LinuxVolume.magic), b.be32(8) == sequence else { break }
             steps += 1
             switch b.be32(4) {
             case 1:
@@ -483,7 +512,7 @@ public final class LinuxVolume: @unchecked Sendable {
                     let flags = v3 ? b.be32(t + 4) : UInt32(b.be16(t + 6))
                     var target = UInt64(b.be32(t))
                     if is64 { target |= UInt64(b.be32(t + 8)) << 32 }
-                    guard let from = at(m), steps < end else { break scan }
+                    guard let from = at(m), steps < end else { hasOldState = true; break scan }
                     if target < layout.blocks { open.append((target, from, flags & 1 != 0, sequence)) }
                     m = next(m)
                     steps += 1
