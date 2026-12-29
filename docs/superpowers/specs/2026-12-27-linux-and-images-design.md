@@ -1,6 +1,6 @@
 # Files from Linux cards, and Create Image
 
-Design for the version after 1.7.0. Status: built on the branch `linux-and-images`, and not released. The maintainer asked for both on 2026-12-27, saw the first outline, asked whether the app couldn't show the Linux file system live, and made a copy of a Raspberry Pi card to test with. Lines marked *(my call)* were settled by Claude while writing.
+Design for the version after 1.7.0. Status: built, and released in 1.8.0 on 2026-12-28. The maintainer asked for both on 2026-12-27, saw the first outline, asked whether the app couldn't show the Linux file system live, and made a copy of a Raspberry Pi card to test with. Lines marked *(my call)* were settled by Claude while writing.
 
 ## Why
 

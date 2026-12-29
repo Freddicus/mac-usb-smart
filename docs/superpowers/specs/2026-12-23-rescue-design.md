@@ -1,6 +1,6 @@
 # Rescue: get files off a card or drive that won't mount
 
-Design for macsmart 1.6. Status: approved on 2026-12-23 and built. Not yet tried on a real device.
+Design for macsmart 1.6. Status: approved on 2026-12-23 and built. Tried on a real card and a failing flash drive on 2026-12-24 (see `docs/hardware-results.md`).
 
 Lines marked *(my call)* were settled by Claude while writing. Everything else was agreed in conversation.
 

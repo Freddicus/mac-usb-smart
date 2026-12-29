@@ -2,7 +2,7 @@
 
 ## Tell us what hardware works
 
-This is the most useful thing you can do. We only have a few adapters, drives and Macs, so the [Hardware results](README.md#hardware-results) table depends on people trying their own.
+This is the most useful thing you can do. We only have a few adapters, drives and Macs, so the [Hardware results](docs/hardware-results.md) table depends on people trying their own.
 
 1. Run `macsmart list`, then `sudo macsmart read`. Try `sudo macsmart selftest` too if you have a few minutes.
 2. Fill in a [hardware report](https://github.com/Freddicus/mac-usb-smart/issues/new?template=hardware-report.yml), whether it worked or not.

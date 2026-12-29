@@ -23,7 +23,7 @@ We make games. We built macsmart because we needed it: first to see how the SSDs
 ## Before you count on it
 
 - **It can't promise your files.** Some are gone, some come back damaged, and macsmart tells you which. If the device doesn't show up on your Mac at all, no software will help, ours included.
-- **We've tested it on what we own:** two models of USB adapter, two SSDs, and a handful of flash drives and cards, all on macOS 27. [The whole list is below.](#hardware-results)
+- **We've tested it on what we own:** two models of USB adapter, two SSDs, and a handful of flash drives and cards, all on macOS 27. [Here is the whole list.](docs/hardware-results.md)
 - **Drive health is for SATA drives.** NVMe drives in USB enclosures don't work yet.
 - **It isn't the only tool for this,** and another one may suit you better. [We list the ones we know.](#other-tools)
 - **It's the best we can do, not a guarantee.** As the [license](LICENSE) says, it comes without a warranty. The best rescue is still a backup.
@@ -230,29 +230,9 @@ What we wanted, and why we wrote our own: nothing to install into the system bey
 
 ## Hardware results
 
-This is everything we have tried it on. It's a short list, so take it as what works for us, not as a promise for your adapter.
+[Everything we have tried it on](docs/hardware-results.md) is in a list of its own, with the date, the adapter, the drive and how it went. It's a short list, so take it as what works for us, not as a promise for your adapter.
 
-**Tried it on something else?** Please [tell us how it went](https://github.com/Freddicus/mac-usb-smart/issues/new?template=hardware-report.yml), good or bad. Results from other people link to their report; we haven't checked those ourselves.
-
-| Date | Adapter | Drive | Transport | Result |
-|---|---|---|---|---|
-| 2026-12-22 | Insignia NS-PACS2B25(-C) `6655:a578` | Crucial m4 256 GB | UAS, USB 3 streams | Everything read; matches `smartctl` on Linux |
-| 2026-12-22 | Insignia NS-PACS2B25(-C) `6655:a578` | Transcend SSD220S 480 GB | UAS, USB 3 streams | Everything read; matches `smartctl` on Linux |
-| 2026-12-22 | JMicron JMS578 `152d:0578`, firmware 2.09 | Transcend SSD220S 480 GB | UAS, USB 3 streams | Attributes, thresholds and statistics read. macOS itself drives this adapter with Bulk-Only, but it also offers UAS. Its SMART RETURN STATUS reply has empty ATA registers, so the drive's own check shows "not reported" and the verdict comes from the attributes, as `smartctl` does. Its USB serial is the shared placeholder `0123456789ABCDEF`, so use `--location`. |
-| 2026-12-22 | Insignia + JMicron, as an AppleRAID span | Each drive in turn, with the other held | UAS, USB 3 streams | Set back online and remounted with no replug |
-| 2026-12-22 | Both Insignia adapters, as an AppleRAID span | Each drive in turn, with the other held | UAS, USB 3 streams | Auto unmount, read, and the set back online and remounted with no replug |
-| 2026-12-22 | Insignia NS-PACS2B25(-C) `6655:a578` | Crucial m4 256 GB | UAS, USB 3 streams | Self-test log read; its entries match `smartctl`, plus an extended test that finished later |
-| 2026-12-22 | Both Insignia adapters, as an AppleRAID span | Transcend SSD220S 480 GB, with the other held | UAS, USB 3 streams | `selftest` ran the short test to the end and it passed, with progress in steps of 10%. In a second run, Ctrl-C at 50% stopped it. Both times the set came back online and remounted with no replug. |
-| 2026-12-22 | Both Insignia adapters, as an AppleRAID span | Crucial m4 256 GB, with the other held | UAS, USB 3 streams | `selftest --extended` ran to the end and it passed. The set came back online and remounted with no replug. |
-| 2026-12-23 | Both Insignia adapters, as an AppleRAID span | Each drive in turn, with the other held | UAS, USB 3 streams | Read through the Mac app and its helper, after macOS asked for access to removable volumes. The Transcend also passed a short self-test started from the app, and another self-test was stopped with the Stop button. The set came back online and remounted each time, with no replug. |
-| 2026-12-23 | the SD card slot of a MacBook Pro (M5 Pro) | SanDisk SDXC card, 63.9 GB, lock switch on | none; read through macOS | A check from the Mac app read all of it in 12 min 7 s, 88 MB/s on average, with no errors, and its volume was mounted afterwards. |
-| 2026-12-23 | SanDisk 3.2Gen1 `0781:5595` | (flash drive, 123 GB) | none; read through macOS | A check from the Mac app (1.4.0, from Homebrew) read all of it in 16 min 16 s, 126 MB/s on average, with no errors, and its volume stayed mounted. |
-| 2026-12-23 | Samsung Flash Drive FIT `090c:1000` | (flash drive, 64.2 GB) | none; read through macOS | `check` read all of it in 4 min 59 s, 215 MB/s on average, with no errors, and its volume stayed mounted. Started from the Mac app, a check ran and was stopped with the Stop button. |
-| 2026-12-24 | the SD card slot of a MacBook Pro (M5 Pro) | no-name SDHC card from a security camera, claims 31.4 GB, lock switch on | none; read through macOS | `rescue`, straight from the card, saved 51 clips, all complete and byte for byte the same as from an earlier image of the card. Its index lists 8 more with nothing in their place, and all data ends at about 8 GB, so it probably holds less than it claims. |
-| 2026-12-24 | Corsair Flash Voyager `090c:1000` | (flash drive, 4.0 GB, failing) | none; read through macOS | `rescue --copy` got 92.7% of it. The stick dropped out at five places, four of them between 91% and 93%, and each time the copy went on after a replug. 1,262 files were saved from that copy, 1,026 of them complete. Since then, macsmart skips such an area faster. |
-| 2026-12-28 | the SD card slot of a MacBook Pro (M5 Pro) | Samsung SDXC card from a Raspberry Pi, 64.1 GB, lock switch on | none; read through macOS | **Linux Files…** and **Create Image…** in the Mac app both worked. |
-| 2026-12-21 | Realtek card reader `0bda:0306` | (no SATA) | Bulk-Only | TEST UNIT READY and INQUIRY work |
-| 2026-12-21 | Insignia, as above | Crucial m4 | Bulk-Only | No answers; the adapter needs UAS once macOS has used it |
+**Tried it on something else?** Please [tell us how it went](https://github.com/Freddicus/mac-usb-smart/issues/new?template=hardware-report.yml), good or bad.
 
 Not yet tested: other bridge chips (ASMedia, VIA, Realtek SATA, other JMicron models), the USB 2 UAS path (adapter behind a USB 2 hub), spinning drives, and any real drive on a macOS older than the maintainer's (27).
 
@@ -270,7 +250,7 @@ Not yet tested: other bridge chips (ASMedia, VIA, Realtek SATA, other JMicron mo
 Ideas, roughly in order, without dates or promises: we're a game studio first. macsmart writing to a drive isn't among them; that stays a hard rule.
 
 - **Error log.** A read-only log page, so it fits the rules.
-- **More bridges.** ASMedia, JMicron and Realtek SATA bridges, and the USB 2 (Bulk-Only) path, need testing on real hardware. Results go in the table above.
+- **More bridges.** ASMedia, JMicron and Realtek SATA bridges, and the USB 2 (Bulk-Only) path, need testing on real hardware. Results go in the [list](docs/hardware-results.md).
 - **More Linux file systems.** Maybe Btrfs and XFS.
 - **NVMe in USB enclosures.** Realtek RTL9210 and JMicron JMS583 bridges pass NVMe health data through vendor commands. It's a bigger piece of work.
 - **Watching.** A `launchd` job that checks drives on a schedule and notifies when a verdict gets worse.
